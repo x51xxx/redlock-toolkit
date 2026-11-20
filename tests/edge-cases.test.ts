@@ -336,13 +336,16 @@ describe('Edge Cases', () => {
       neolock = new RedlockToolkit(createTestRedlockToolkitConfig(mockClients));
     });
 
-    it('should handle custom empty identifier', async () => {
+    it('should generate an identifier instead of writing an empty one', async () => {
       mockClients.forEach(client => {
         client.evalsha.mockResolvedValueOnce(1);
       });
 
+      // An empty token matches every other empty token in the ownership
+      // checks, so two such locks would be held at once (audit 2026-11, R1).
       const lock = await neolock.acquire('custom-id', { identifier: '' });
-      expect(lock.identifier).toBe('');
+      expect(lock.identifier).not.toBe('');
+      expect(lock.identifier).toMatch(/^[0-9a-f]{32}$/);
     });
 
     it('should handle very long custom identifier', async () => {

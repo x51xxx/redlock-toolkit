@@ -15,7 +15,8 @@ interface PubSubCapableClient {
   subscribe(channel: string): Promise<unknown>;
   unsubscribe(channel: string): Promise<unknown>;
   publish(channel: string, message: string): Promise<number>;
-  disconnect(): Promise<void>;
+  /** ioredis returns void (synchronous); other clients may return a Promise. */
+  disconnect(): void | Promise<void>;
 }
 
 export interface PubSubManagerConfig {
@@ -236,9 +237,15 @@ export class PubSubManager extends EventEmitter {
 
     // Disconnect only if we created the subscriber via duplicate()
     if (this.ownsSubscriber) {
-      await (this.subscriber as unknown as PubSubCapableClient).disconnect().catch((err) => {
+      // Never chain on the return value: ioredis' disconnect() returns void, so
+      // `.disconnect().catch(...)` threw a TypeError and aborted shutdown.
+      // `await` handles both a void and a Promise result; try/catch covers a
+      // synchronous throw as well as a rejection.
+      try {
+        await (this.subscriber as unknown as PubSubCapableClient).disconnect();
+      } catch (err) {
         this.config.logger.warn("Failed to disconnect subscriber during shutdown", { error: String(err) });
-      });
+      }
     }
 
     this.subscriber = null;

@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Fixes for the critical findings of the November 2026 audit (R1, R6, R14, R19), each pinned by a real-Redis regression test.
+
+### Added
+
+- Real-Redis regression suite `tests/audit-2026-11-regression.test.ts` (DBs 8–11, prefix-scoped cleanup without `FLUSHDB`, skipped when Redis is unavailable). Fixed findings are plain tests; open findings are pinned as `it.fails` around the correct behaviour, and `AUDIT_SHOW_KNOWN_BUGS=1` runs them as plain tests.
+- `createRedisClient(db, options)` helper in `tests/real-redis-setup.ts`, honouring the `REDLOCK_TEST_REDIS_*` variables.
+
+### Changed
+
+- An explicit `identifier: ''` (or `undefined`) passed to `acquire()` now gets a generated identifier instead of being written to Redis as-is.
+- The `using()` signal is backed by an expiry watchdog: it aborts with `LockExpiredError` as soon as the validity window closes without a confirmed extension — also when `autoExtendThreshold` is `0`, and when an extension succeeds only after the window has closed (the extension chain then stops). Releasing the lock inside the routine is not reported as a loss. `InternalRedlockLock.using()` aborts its `AbortController` the same way.
+
+### Fixed
+
+- **Critical**: `acquireHybrid()` with default options wrote the `defaultOptions` placeholder identifier `''` to Redis through the pessimistic path, so any two such calls held the same lock at once. `acquire()` now accepts only a non-empty string as a caller-supplied identifier; this closes the path the 1.0.0 empty-identifier fix missed.
+- **Critical**: the sub-quorum rollback in `OptimisticRedlock.optimisticWrite()` ran on every node and deleted another client's committed first write on nodes that had rejected ours; `compareAndSwap()` likewise decremented another client's version. Rollback now targets only nodes that acknowledged the write, and the Lua guard also requires the stored value to still be ours. Nodes whose outcome is unknown (transport error) are left untouched, so a lost acknowledgement can still leave one minority node diverged.
+- `using()` never reported a lost lock when the auto-extension timer fired after the validity window had closed (event-loop stall, GC pause): the timer returned silently and the signal stayed un-aborted while another client could already hold the lock.
+- `shutdown()` threw `TypeError: Cannot read properties of undefined (reading 'catch')` with pub/sub enabled, because ioredis' `disconnect()` returns `void`; the rest of the shutdown sequence never ran.
+
 ## [1.0.0] - 2026-06-12
 
 Stabilization release driven by a full distributed-locking code audit (internal four-track review plus an external Codex review). Nine of ten critical findings are fixed, each pinned by regression tests.

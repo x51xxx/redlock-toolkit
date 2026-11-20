@@ -217,6 +217,7 @@ export class Lock {
       autoExtendThreshold,
       expiration: this._expiration,
       isValid: () => !this._released && !this.isExpired,
+      isReleased: () => this._released || this._releasePromise !== null,
       extend: async (ttl) => {
         const result = await this.lockManager.extend(this, ttl, options);
         if (result.success) {

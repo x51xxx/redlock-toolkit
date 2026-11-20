@@ -230,15 +230,18 @@ describe('FIX #7: optimistic write safety', () => {
     const result = await redlock.optimisticWrite('audit:ow-res', 'value', 1);
 
     expect(result).toBeNull();
+    const rollbackCalls = clients.map((client) =>
+      client.eval.mock.calls.filter((c: unknown[]) => c[0] === ROLLBACK_WRITE_SCRIPT),
+    );
     // Without rollback the minority stays at version 2 while the majority is
     // at 1 and no future CAS can ever reach quorum.
-    for (const client of clients) {
-      const rollbackCalls = client.eval.mock.calls.filter(
-        (c: unknown[]) => c[0] === ROLLBACK_WRITE_SCRIPT,
-      );
-      expect(rollbackCalls.length).toBe(1);
-      expect(rollbackCalls[0][3]).toBe('1'); // ARGV[1] = expectedVersion
-    }
+    expect(rollbackCalls[0].length).toBe(1);
+    expect(rollbackCalls[0][0][3]).toBe('1'); // ARGV[1] = expectedVersion
+    expect(rollbackCalls[0][0][4]).toBe('value'); // ARGV[2] = the value we wrote
+    // ...but ONLY on the node that acknowledged our write. Nodes that rejected
+    // it may hold another client's committed version (audit 2026-11, R6).
+    expect(rollbackCalls[1].length).toBe(0);
+    expect(rollbackCalls[2].length).toBe(0);
   });
 });
 

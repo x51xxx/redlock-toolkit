@@ -3,7 +3,7 @@
  * Provides helpers for integration tests that connect to a real Redis instance.
  */
 
-import Redis from 'ioredis';
+import Redis, { type RedisOptions } from 'ioredis';
 import RedlockToolkit from '../src/index';
 import type { RedlockToolkitConfig } from '../src/core/types';
 
@@ -58,6 +58,20 @@ export function createRedisClients(count: number, dbBase: number = TEST_DB_BASE)
       maxRetriesPerRequest: 3,
     }),
   );
+}
+
+/**
+ * Create one ioredis client on the configured host/port with custom options
+ * (e.g. `lazyConnect`, `enableOfflineQueue`) for tests that need them.
+ */
+export function createRedisClient(db: number, extra: RedisOptions = {}): Redis {
+  return new Redis({
+    host: TEST_HOST,
+    port: TEST_PORT,
+    db,
+    maxRetriesPerRequest: 1,
+    ...extra,
+  });
 }
 
 /**

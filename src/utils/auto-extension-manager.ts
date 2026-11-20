@@ -4,6 +4,7 @@
  */
 
 import { EventEmitter } from "events";
+import { LockExpiredError } from "../core/errors";
 
 export interface AutoExtensionConfig {
   /** Time-to-live for the lock in milliseconds */
@@ -14,6 +15,11 @@ export interface AutoExtensionConfig {
   expiration: number;
   /** Whether the lock is still valid */
   isValid: () => boolean;
+  /**
+   * Whether the owner released the lock on purpose. A released lock is not a
+   * lost lock: the manager stays quiet instead of aborting the signal.
+   */
+  isReleased?: () => boolean;
   /** Function to extend the lock */
   extend: (ttl: number) => Promise<{ success: boolean; expiration: number }>;
   /** Optional error handler */
@@ -67,6 +73,7 @@ class AutoExtensionSignalImpl extends EventEmitter implements AutoExtensionSigna
  */
 export class AutoExtensionManager {
   private extensionTimer?: NodeJS.Timeout;
+  private expiryTimer?: NodeJS.Timeout;
   private extensionPromise?: Promise<void>;
   private signal?: AutoExtensionSignal;
   private _expiration: number;
@@ -112,6 +119,10 @@ export class AutoExtensionManager {
     if (this.config.autoExtendThreshold > 0) {
       this.scheduleNextExtension();
     }
+    // Armed regardless of the threshold: the signal must report a lost lock
+    // even when auto-extension is off or an extension request is still in
+    // flight when the validity window closes.
+    this.armExpiryWatchdog();
 
     return this.signal;
   }
@@ -126,6 +137,10 @@ export class AutoExtensionManager {
     if (this.extensionTimer) {
       clearTimeout(this.extensionTimer);
       this.extensionTimer = undefined;
+    }
+    if (this.expiryTimer) {
+      clearTimeout(this.expiryTimer);
+      this.expiryTimer = undefined;
     }
 
     // Wait for any ongoing extension to complete.
@@ -158,11 +173,49 @@ export class AutoExtensionManager {
 
     this.extensionTimer = setTimeout(() => {
       this.extensionTimer = undefined;
-      if (this._stopped || !this.config.isValid()) {
+      // Do NOT bail out on `!isValid()` here: a timer that fires late (event
+      // loop stall, GC pause, CPU starvation) finds the lock already expired,
+      // and returning silently left the routine believing it still held it.
+      // performExtension() tells "expired" (abort) from "released" (quiet).
+      if (this._stopped) {
         return;
       }
       this.extensionPromise = this.performExtension();
     }, delay);
+  }
+
+  /**
+   * Abort the signal once the validity window has closed without a
+   * successful extension. Re-arms itself when the expiration moved forward.
+   */
+  private armExpiryWatchdog(): void {
+    if (this.expiryTimer) {
+      clearTimeout(this.expiryTimer);
+      this.expiryTimer = undefined;
+    }
+    if (this._stopped) return;
+
+    this.expiryTimer = setTimeout(() => {
+      this.expiryTimer = undefined;
+      if (this._stopped || !this.signal || this.signal.aborted) return;
+      if (this.config.isReleased?.()) return;
+      if (this.timeToExpiration > 0) {
+        this.armExpiryWatchdog();
+        return;
+      }
+      this.abortExpired();
+    }, this.timeToExpiration);
+  }
+
+  /** Abort the signal with a LockExpiredError (lock lost, not released). */
+  private abortExpired(): void {
+    if (!this.signal || this.signal.aborted) return;
+    const error = new LockExpiredError(this._expiration, {
+      reason: "lock validity window closed before a successful extension",
+      extensions: this._extensions,
+    });
+    this.signal.abort(error);
+    this.config.onError?.(error);
   }
 
   /**
@@ -171,15 +224,19 @@ export class AutoExtensionManager {
   private async performExtension(): Promise<void> {
     try {
       // Check if extension is still needed
-      if (this._stopped || !this.signal || this.signal.aborted || !this.config.isValid()) {
+      if (this._stopped || !this.signal || this.signal.aborted) {
         return;
       }
 
-      // Check if lock is expired
-      if (this.timeToExpiration <= 0) {
-        const error = new Error("Lock expired before extension");
-        this.signal.abort(error);
-        this.config.onError?.(error);
+      // Released on purpose by the owner: nothing was lost, nothing to extend.
+      if (this.config.isReleased?.()) {
+        return;
+      }
+
+      // Expired (by our clock or the lock's own): the lock may already belong
+      // to someone else, so the routine has to be told.
+      if (this.timeToExpiration <= 0 || !this.config.isValid()) {
+        this.abortExpired();
         return;
       }
 
@@ -201,6 +258,7 @@ export class AutoExtensionManager {
       // Update expiration and increment counter
       this._expiration = result.expiration;
       this._extensions++;
+      this.armExpiryWatchdog();
 
       // Schedule next extension if still valid and not stopped
       if (!this._stopped && this.signal && !this.signal.aborted && this.config.isValid()) {
@@ -221,5 +279,8 @@ export class AutoExtensionManager {
   updateExpiration(expiration: number): void {
     this._expiration = expiration;
     this._extensions++;
+    if (this.signal && !this._stopped) {
+      this.armExpiryWatchdog();
+    }
   }
 }

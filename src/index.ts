@@ -430,19 +430,22 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
   ): Promise<Lock> {
     const resourceList = Array.isArray(resources) ? resources : [resources];
     
-    const hasCustomIdentifier = options && Object.prototype.hasOwnProperty.call(options, 'identifier');
-    
-    const lockOptions: Required<LockOptions> = { 
-      ...this.defaultOptions, 
+    const lockOptions: Required<LockOptions> = {
+      ...this.defaultOptions,
       ...options,
       identifier: '', // Placeholder, will be overwritten
     };
 
-    if (hasCustomIdentifier) {
-      lockOptions.identifier = options.identifier!;
-    } else {
-      lockOptions.identifier = this.generateIdentifier();
-    }
+    // Only a non-empty string counts as a caller-supplied identifier. Callers
+    // that spread `defaultOptions` (e.g. the hybrid strategy) carry its ''
+    // placeholder, and `{ identifier: undefined }` is "not provided" too: an
+    // empty token written to Redis matches every other empty token in the
+    // ownership checks, so two such locks would be held at the same time.
+    const customIdentifier = options?.identifier;
+    lockOptions.identifier =
+      typeof customIdentifier === 'string' && customIdentifier !== ''
+        ? customIdentifier
+        : this.generateIdentifier();
 
     return this.pessimisticStrategy.acquire(resourceList, lockOptions);
   }

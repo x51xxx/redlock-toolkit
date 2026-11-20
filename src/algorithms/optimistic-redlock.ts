@@ -38,15 +38,21 @@ export interface OptimisticLockResult extends OptimisticResource {
 /**
  * Lua script to roll back a write that succeeded on a minority of nodes.
  * Only reverts if the version is exactly the one our failed write produced
- * (expected + 1) — an unconditional DECR could corrupt a version that
- * another client has since written. For a first write (expected version 0)
- * the keys it created are deleted outright. Note: for non-first writes the
- * previous value cannot be restored (it is unknown), only the version is.
+ * (ARGV[1] + 1) and, when ARGV[2] is given, the stored value is still the one
+ * we wrote — an unconditional DECR/DEL could corrupt data another client has
+ * since written. For a first write (expected version 0) the keys it created
+ * are deleted outright. Note: for non-first writes the previous value cannot
+ * be restored (it is unknown), only the version is.
+ *
+ * The script is a guard, not the whole fix: callers must also run it ONLY on
+ * nodes that acknowledged our write. On a node that rejected it, "version ==
+ * expected + 1" is exactly the state another client's committed write leaves.
  * Exported for regression tests.
  */
 export const ROLLBACK_WRITE_SCRIPT = `
   local currentVersion = redis.call("GET", KEYS[1] .. ":version")
-  if currentVersion and tonumber(currentVersion) == tonumber(ARGV[1]) + 1 then
+  if currentVersion and tonumber(currentVersion) == tonumber(ARGV[1]) + 1
+     and (ARGV[2] == nil or redis.call("GET", KEYS[1]) == ARGV[2]) then
     if tonumber(ARGV[1]) == 0 then
       redis.call("DEL", KEYS[1])
       redis.call("DEL", KEYS[1] .. ":version")
@@ -249,6 +255,16 @@ export class OptimisticLock {
   }
 }
 
+/**
+ * Per-node outcome of a versioned write. "conflict" (the script rejected the
+ * write) and "error" (transport failure, outcome unknown) must stay distinct
+ * from "ok": only nodes that acknowledged the write may be rolled back.
+ */
+type NodeWriteOutcome =
+  | { status: "ok"; version: number }
+  | { status: "conflict" }
+  | { status: "error" };
+
 export class OptimisticRedlock extends Redlock {
   protected optimisticOptions: OptimisticLockOptions;
 
@@ -340,35 +356,33 @@ export class OptimisticRedlock extends Redlock {
     expectedVersion: number,
     ttl?: number,
   ): Promise<number | null> {
-    const results = await Promise.all(
-      this.clients.map(async (client) => {
-        try {
-          const result = await this.executeOptimisticScript(
-            client,
-            OPTIMISTIC_WRITE_SCRIPT,
-            [resource],
-            [value, expectedVersion.toString(), ttl?.toString() || ""],
-          );
-          return result ? parseInt(String(result), 10) : null;
-        } catch {
-          return null;
-        }
-      }),
+    const outcomes = await this.runVersionedWrite(
+      OPTIMISTIC_WRITE_SCRIPT,
+      resource,
+      [value, expectedVersion.toString(), ttl?.toString() || ""],
     );
 
-    const successCount = results.filter((r) => r !== null).length;
+    const acked = this.ackedNodes(outcomes);
     const quorum = Math.floor(this.clients.length / 2) + 1;
 
-    if (successCount >= quorum) {
+    if (acked.length >= quorum) {
       // Return the new version (all successful writes should have same version)
-      return results.find((r) => r !== null) || null;
+      return acked[0].version;
     }
 
     // Sub-quorum write: a minority of nodes accepted the new version. Without
     // a rollback they would stay at expected+1 while the rest stay at
     // expected, and no future expectedVersion could ever satisfy a quorum.
-    if (successCount > 0) {
-      await this.rollbackWrite(resource, expectedVersion);
+    // Roll back ONLY the nodes that acknowledged this write: a node that
+    // rejected it may hold another client's committed expected+1 version.
+    // Nodes that errored are left alone — their outcome is unknown, and
+    // without a writer token the guard cannot prove the data there is ours.
+    if (acked.length > 0) {
+      await this.rollbackWrite(
+        resource,
+        acked.map(({ client }) => ({ client, version: expectedVersion })),
+        value,
+      );
     }
 
     return null;
@@ -383,34 +397,28 @@ export class OptimisticRedlock extends Redlock {
     newValue: string,
     ttl?: number,
   ): Promise<number | null> {
-    const results = await Promise.all(
-      this.clients.map(async (client) => {
-        try {
-          const result = await this.executeOptimisticScript(
-            client,
-            COMPARE_AND_SWAP_SCRIPT,
-            [resource],
-            [expectedValue, newValue, ttl?.toString() || ""],
-          );
-          return result ? parseInt(String(result), 10) : null;
-        } catch {
-          return null;
-        }
-      }),
+    const outcomes = await this.runVersionedWrite(
+      COMPARE_AND_SWAP_SCRIPT,
+      resource,
+      [expectedValue, newValue, ttl?.toString() || ""],
     );
 
-    const successCount = results.filter((r) => r !== null).length;
+    const acked = this.ackedNodes(outcomes);
     const quorum = Math.floor(this.clients.length / 2) + 1;
 
-    if (successCount >= quorum) {
-      return results.find((r) => r !== null) || null;
+    if (acked.length >= quorum) {
+      return acked[0].version;
     }
 
-    // Sub-quorum CAS: roll back the minority that bumped the version.
-    // The version our write produced is known from any successful node.
-    const newVersion = results.find((r) => r !== null);
-    if (newVersion !== null && newVersion !== undefined) {
-      await this.rollbackWrite(resource, newVersion - 1);
+    // Sub-quorum CAS: roll back only the nodes that acknowledged the swap.
+    // CAS does not check versions, so nodes can return different versions:
+    // each node is reverted from the version IT produced.
+    if (acked.length > 0) {
+      await this.rollbackWrite(
+        resource,
+        acked.map(({ client, version }) => ({ client, version: version - 1 })),
+        newValue,
+      );
     }
 
     return null;
@@ -541,22 +549,66 @@ export class OptimisticRedlock extends Redlock {
   }
 
   /**
+   * Run a versioned write script on every node and keep the three outcomes
+   * apart (acknowledged / rejected / unknown).
+   */
+  private async runVersionedWrite(
+    script: string,
+    resource: string,
+    argv: string[],
+  ): Promise<NodeWriteOutcome[]> {
+    return Promise.all(
+      this.clients.map(async (client): Promise<NodeWriteOutcome> => {
+        try {
+          const result = await this.executeOptimisticScript(
+            client,
+            script,
+            [resource],
+            argv,
+          );
+          return result
+            ? { status: "ok", version: parseInt(String(result), 10) }
+            : { status: "conflict" };
+        } catch {
+          return { status: "error" };
+        }
+      }),
+    );
+  }
+
+  /** Nodes that acknowledged the write, with the version each produced. */
+  private ackedNodes(
+    outcomes: NodeWriteOutcome[],
+  ): Array<{ client: RedisClient; version: number }> {
+    const acked: Array<{ client: RedisClient; version: number }> = [];
+    outcomes.forEach((outcome, index) => {
+      if (outcome.status === "ok") {
+        acked.push({ client: this.clients[index], version: outcome.version });
+      }
+    });
+    return acked;
+  }
+
+  /**
    * Roll back a write that succeeded on a minority of nodes.
-   * Guarded in Lua: only reverts a version equal to expected + 1, so a
-   * version written by another client in the meantime is left untouched.
+   * Runs only on the given (acknowledging) nodes; the Lua guard additionally
+   * requires version == ARGV[1] + 1 and the value we wrote, so data another
+   * client wrote in the meantime is left untouched.
    */
   private async rollbackWrite(
     resource: string,
-    version: number,
+    targets: Array<{ client: RedisClient; version: number }>,
+    writtenValue: string,
   ): Promise<void> {
     await Promise.all(
-      this.clients.map(async (client) => {
+      targets.map(async ({ client, version }) => {
         try {
           await client.eval(
             ROLLBACK_WRITE_SCRIPT,
             1,
             resource,
             version.toString(),
+            writtenValue,
           );
         } catch {
           // Ignore rollback errors
