@@ -25,6 +25,7 @@ Fixes for the critical findings of the November 2026 audit (R1, R6, R14, R19), e
 - **Critical**: the sub-quorum rollback in `OptimisticRedlock.optimisticWrite()` ran on every node and deleted another client's committed first write on nodes that had rejected ours; `compareAndSwap()` likewise decremented another client's version. Rollback now targets only nodes that acknowledged the write, and the Lua guard also requires the stored value to still be ours. Nodes whose outcome is unknown (transport error) are left untouched, so a lost acknowledgement can still leave one minority node diverged.
 - `using()` never reported a lost lock when the auto-extension timer fired after the validity window had closed (event-loop stall, GC pause): the timer returned silently and the signal stayed un-aborted while another client could already hold the lock.
 - `shutdown()` threw `TypeError: Cannot read properties of undefined (reading 'catch')` with pub/sub enabled, because ioredis' `disconnect()` returns `void`; the rest of the shutdown sequence never ran.
+- Flaky timing tests in `tests/performance.test.ts`. "Should fail fast when circuit is open" never opened the breaker (the shared test config sets `failureThreshold: 1000`) and timed six attempts plus retry back-off (~70–90 ms) against a 100 ms bound; it now opens a real breaker, asserts it is open, and asserts zero Redis calls while it stays open. Timing measurements use `performance.now()`, with outlier trimming / median instead of whole-millisecond `Date.now()` averages.
 
 ## [1.0.0] - 2026-06-12
 

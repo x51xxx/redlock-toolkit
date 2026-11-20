@@ -4,6 +4,7 @@
 
 import { describe, it, expect, beforeEach } from 'vitest';
 import RedlockToolkit from '../src/index';
+import { CircuitBreakerOpenError } from '../src/core/errors';
 import { createMockRedisClients, createTestRedlockToolkitConfig, sleep } from './setup';
 
 describe('Performance Tests', () => {
@@ -169,45 +170,80 @@ describe('Performance Tests', () => {
 
   describe('Circuit Breaker Performance Impact', () => {
     it('should add minimal overhead when circuit is closed', async () => {
+      // Warm-up: the first acquisition pays for JIT and lazy initialisation.
+      await (await neolock.acquire('circuit:test:warmup')).release();
+
+      // performance.now(): each acquisition takes ~1-3 ms, and Date.now()'s
+      // whole-millisecond resolution alone made the spread look like 50%+.
       const times: number[] = [];
-      
       for (let i = 0; i < 20; i++) {
-        const startTime = Date.now();
+        const startTime = performance.now();
         const lock = await neolock.acquire(`circuit:test:${i}`);
-        times.push(Date.now() - startTime);
+        times.push(performance.now() - startTime);
         await lock.release();
       }
-      
-      const averageTime = times.reduce((a, b) => a + b, 0) / times.length;
-      const variance = times.reduce((acc, time) => acc + Math.pow(time - averageTime, 2), 0) / times.length;
+
+      // Trim 10% at each end: with parallel test workers the OS scheduler
+      // occasionally delays (or coalesces) a timer wake-up, which says nothing
+      // about the circuit breaker's own overhead.
+      const trim = Math.floor(times.length * 0.1);
+      const kept = [...times].sort((a, b) => a - b).slice(trim, times.length - trim);
+      const averageTime = kept.reduce((a, b) => a + b, 0) / kept.length;
+      const variance = kept.reduce((acc, time) => acc + Math.pow(time - averageTime, 2), 0) / kept.length;
       const standardDeviation = Math.sqrt(variance);
-      
+
       // Times should be consistent (low variance indicates stable performance)
       expect(standardDeviation).toBeLessThan(averageTime * 0.5); // SD should be less than 50% of mean
     });
 
     it('should fail fast when circuit is open', async () => {
-      // Force circuit to open by making operations fail
+      // The shared test config uses failureThreshold: 1000 so that no other
+      // test trips the breaker. With it this test never saw an open circuit:
+      // it timed six real attempts plus retry back-off (~70-90 ms) against a
+      // 100 ms bound, and flaked whenever the machine was busy. Use a toolkit
+      // whose breaker can actually open.
+      const breakerToolkit = new RedlockToolkit(createTestRedlockToolkitConfig(mockClients, {
+        defaultLockOptions: { ttl: 1000, retryCount: 5, retryDelay: 10, retryJitter: 5 },
+        circuitBreaker: { failureThreshold: 3, resetTimeout: 60000, maxRetries: 3, operationTimeout: 5000 },
+      }));
+
+      // Redis is down: every command fails, including the cleanup EVAL (a
+      // successful cleanup would reset the consecutive-failure counter).
       mockClients.forEach(client => {
         client.evalsha.mockRejectedValue(new Error('Redis failure'));
+        client.eval.mockRejectedValue(new Error('Redis failure'));
       });
-      
+
       // Trigger circuit breaker
       for (let i = 0; i < 5; i++) {
-        await expect(neolock.acquire(`circuit:fail:${i}`)).rejects.toThrow();
+        await expect(breakerToolkit.acquire(`circuit:fail:${i}`)).rejects.toThrow();
       }
-      
+
+      // Precondition: the breaker of every node is open
+      const states = [...breakerToolkit.circuitBreaker.getAllMetrics().values()].map(m => m.state);
+      expect(states).toEqual(['open', 'open', 'open']);
+
+      const callsBefore = mockClients.map(c => c.evalsha.mock.calls.length + c.eval.mock.calls.length);
+
       // Now operations should fail immediately
       const failTimes: number[] = [];
-      
+
       for (let i = 0; i < 5; i++) {
-        const startTime = Date.now();
-        await expect(neolock.acquire(`circuit:immediate:${i}`)).rejects.toThrow();
-        failTimes.push(Date.now() - startTime);
+        const startTime = performance.now();
+        await expect(breakerToolkit.acquire(`circuit:immediate:${i}`)).rejects.toThrow(CircuitBreakerOpenError);
+        failTimes.push(performance.now() - startTime);
       }
-      
-      const averageFailTime = failTimes.reduce((a, b) => a + b, 0) / failTimes.length;
-      expect(averageFailTime).toBeLessThan(100); // Should fail quickly (within 100ms)
+
+      // Fail-fast means no Redis round-trips and no retry back-off
+      const callsAfter = mockClients.map(c => c.evalsha.mock.calls.length + c.eval.mock.calls.length);
+      expect(callsAfter).toEqual(callsBefore);
+
+      // Median, not mean: one scheduler-delayed sample from a parallel test
+      // worker must not decide the outcome.
+      const medianFailTime = [...failTimes].sort((a, b) => a - b)[Math.floor(failTimes.length / 2)];
+      expect(medianFailTime).toBeLessThan(100); // Should fail quickly (within 100ms)
+
+      await breakerToolkit.shutdown();
     });
   });
 
