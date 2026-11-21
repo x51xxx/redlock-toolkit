@@ -363,6 +363,24 @@ describe('CircuitBreakerManager', () => {
   });
 
   describe('Client Management', () => {
+    it('should retain breaker identity, initial options and single event forwarding on lookup', async () => {
+      const breaker = manager.getBreaker('client1', { failureThreshold: 1 });
+      const onFailure = vi.fn();
+      manager.on('failure', onFailure);
+
+      expect(manager.getBreaker('client1', { failureThreshold: 10 })).toBe(breaker);
+      expect(manager.getBreaker('client1')).toBe(breaker);
+      const error = new Error('failed once');
+      await expect(manager.execute('client1', () => Promise.reject(error))).rejects.toBe(error);
+
+      expect(breaker.getState()).toBe('open');
+      expect(onFailure).toHaveBeenCalledTimes(1);
+      expect(onFailure).toHaveBeenCalledWith('client1', error, expect.any(Object));
+      manager.removeBreaker('client1');
+      expect(manager.getBreaker('client1')).not.toBe(breaker);
+      expect(manager.getBreaker('client1').getState()).toBe('closed');
+    });
+
     it('should create circuit breakers for new clients', async () => {
       const operation1 = () => Promise.resolve('client1');
       const operation2 = () => Promise.resolve('client2');

@@ -277,6 +277,45 @@ describe('ConsensusManager', () => {
   });
 
   describe('Early Termination', () => {
+    it('should preserve client order for already-settled votes and stop evaluating at quorum', async () => {
+      const evaluateResult = vi.fn((value: unknown) => typeof value === 'number' && value > 0);
+      const result = await consensusManager.execute(
+        mockClients,
+        client => Promise.resolve(mockClients.indexOf(client) + 1),
+        { evaluateResult },
+      );
+
+      expect([...result.stats.votesFor]).toEqual(mockClients.slice(0, 2));
+      expect(evaluateResult.mock.calls).toEqual([[1], [2]]);
+    });
+
+    it('should associate out-of-order settlements with the correct clients', async () => {
+      const clients = createMockRedisClients(5);
+      const deferred = clients.map(() => {
+        let resolve!: (value: number) => void;
+        let reject!: (error: Error) => void;
+        const promise = new Promise<number>((res, rej) => { resolve = res; reject = rej; });
+        return { promise, resolve, reject };
+      });
+      const resultPromise = consensusManager.execute(
+        clients, client => deferred[clients.indexOf(client)].promise,
+      );
+      const failure = new Error('node zero failed');
+      deferred[3].resolve(1);
+      deferred[0].reject(failure);
+      deferred[1].resolve(1);
+      deferred[4].resolve(1);
+
+      try {
+        const result = await resultPromise;
+        expect(result.stats.votesFor).toEqual(new Set([clients[1], clients[3], clients[4]]));
+        expect(result.stats.votesAgainst).toEqual(new Map([[clients[0], failure]]));
+      } finally {
+        // A rejected straggler after success must remain handled.
+        deferred[2].reject(new Error('late rejection'));
+      }
+    });
+
     it('should terminate early when quorum achieved', async () => {
       const clients = createMockRedisClients(5);
       let callCount = 0;

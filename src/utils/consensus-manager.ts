@@ -34,11 +34,14 @@ export class ConsensusManager {
     });
 
     type Outcome = { client: RedisClient; result?: T; error?: Error };
-    const pending = new Map<number, Promise<Outcome>>();
+    // Tag each operation once, rather than rebuilding tagged promise wrappers
+    // for every vote. Map order still determines ties between settled votes.
+    type Settlement = { index: number; outcome: Outcome };
+    const pending = new Map<number, Promise<Settlement>>();
     clients.forEach((client, index) => {
       const p = operation(client)
-        .then((result) => ({ client, result }))
-        .catch((error) => ({ client, error }));
+        .then((result) => ({ index, outcome: { client, result } }))
+        .catch((error) => ({ index, outcome: { client, error } }));
       pending.set(index, p);
     });
 
@@ -59,12 +62,10 @@ export class ConsensusManager {
     };
 
     const nextSettlement = async (): Promise<void> => {
-      const entries = Array.from(pending.entries());
-      if (entries.length === 0) return;
-      const raced = entries.map(([i, p]) => p.then((o) => ({ i, o })));
-      const { i, o } = await Promise.race(raced);
-      consume(o);
-      pending.delete(i);
+      if (pending.size === 0) return;
+      const { index, outcome } = await Promise.race(pending.values());
+      consume(outcome);
+      pending.delete(index);
     };
 
     while (pending.size > 0) {

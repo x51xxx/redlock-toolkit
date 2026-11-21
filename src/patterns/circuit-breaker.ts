@@ -294,9 +294,10 @@ export class CircuitBreakerManager {
     clientId: string,
     options?: CircuitBreakerOptions,
   ): CircuitBreaker {
-    if (!this.breakers.has(clientId)) {
+    let breaker = this.breakers.get(clientId);
+    if (!breaker) {
       const breakerOptions = { ...this.defaultOptions, ...options };
-      const breaker = new CircuitBreaker(breakerOptions);
+      breaker = new CircuitBreaker(breakerOptions);
 
       // Forward events with client identification
       breaker.on("stateChanged", (newState, oldState, metrics) => {
@@ -310,7 +311,7 @@ export class CircuitBreakerManager {
       this.breakers.set(clientId, breaker);
     }
 
-    return this.breakers.get(clientId)!;
+    return breaker;
   }
 
   /**
