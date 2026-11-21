@@ -27,6 +27,16 @@ export class PessimisticLockStrategy {
       attempts++;
       lastAttemptStart = Date.now();
 
+      // Nodes whose acquire script answered 0 in THIS attempt. For a single
+      // key that answer is definitive: the script checks before it writes,
+      // so the key holds another owner's token and none of ours — releasing
+      // there would be a wasted round-trip (the bulk of the cleanup traffic
+      // under contention). With several keys a 0 only says that SOME key is
+      // taken; another key may still carry our token from an earlier attempt
+      // whose cleanup failed, so multi-key locks keep the full cleanup.
+      // Nodes that acknowledged, threw or timed out are always cleaned.
+      const answeredBusy = new Set<RedisClient>();
+
       try {
         await this.toolkit.executeWithConsensus(async (client: RedisClient) => {
           const response = await this.toolkit.executeScript(client, SCRIPTS.acquire, keys, [
@@ -35,11 +45,12 @@ export class PessimisticLockStrategy {
           ]);
 
           if (response === 0) {
+            answeredBusy.add(client);
             throw new ResourceLockedError(resources);
           }
 
           return response;
-        }, { keys, identifier });
+        }, { keys, identifier, skipClients: keys.length === 1 ? answeredBusy : undefined });
 
         acquired = true;
       } catch (error) {

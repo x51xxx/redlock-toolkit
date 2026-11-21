@@ -262,9 +262,95 @@ describe.skipIf(!available)('Audit 2026-11 regression (real Redis)', () => {
     await lock.release();
     expect(counts.evalsha).toBe(6); // a late SCRIPT LOAD may also show up; ignore it
     expect(counts.eval ?? 0).toBe(0);
-    // Known optimisation target: a failed contended attempt adds a cleanup
-    // EVAL with the full script source on every node, even where the node
-    // answered a definitive 0.
+
+    // A failed contended attempt costs only its 3 acquire calls: every node
+    // answered a definitive 0, so there is nothing to clean (it used to add a
+    // full-source cleanup EVAL on every node).
+    for (const k of Object.keys(counts)) delete counts[k];
+    const holder = await t.acquire('r18', { ttl: 5000 });
+    await expect(t.acquire('r18', { ttl: 5000 })).rejects.toThrow();
+    await holder.release();
+    expect(counts.evalsha).toBe(9); // holder acquire 3 + failed attempt 3 + holder release 3
+    expect(counts.eval ?? 0).toBe(0);
+  });
+
+  // ──────────────────────────────────────────────────────────────────
+  // Optimisation: cleanup after a failed quorum skips nodes that PROVED
+  // they hold none of our tokens (single-key acquire answered 0)
+  // ──────────────────────────────────────────────────────────────────
+
+  describe('contended cleanup', () => {
+    /** Count script calls per client by wrapping sendCommand. */
+    const counted = (clients: Redis[]) => {
+      const perClient = clients.map(() => ({ evalsha: 0, eval: 0 }));
+      clients.forEach((c, i) => {
+        const original = c.sendCommand.bind(c);
+        (c as unknown as { sendCommand: unknown }).sendCommand = (cmd: { name: string }, ...rest: unknown[]) => {
+          if (cmd.name === 'evalsha' || cmd.name === 'eval') perClient[i][cmd.name as 'evalsha' | 'eval']++;
+          return (original as (...a: unknown[]) => unknown)(cmd, ...rest);
+        };
+      });
+      return perClient;
+    };
+    const holdOn = async (nodes: Redis[], resource: string, owner = 'someone-else') => {
+      for (const n of nodes) await n.set(`${P}:${resource}`, owner, 'PX', 10000);
+    };
+
+    it('all nodes busy: the failed attempt sends no cleanup at all', async () => {
+      const nodes = [node(DB[0]), node(DB[1]), node(DB[2])];
+      await holdOn(nodes, 'cc-busy');
+      const mine = [node(DB[0]), node(DB[1]), node(DB[2])];
+      const t = tk(mine);
+      await sleep(100); // preload
+      const perClient = counted(mine);
+      await expect(t.acquire('cc-busy', { ttl: 5000 })).rejects.toThrow();
+      expect(perClient).toEqual([{ evalsha: 1, eval: 0 }, { evalsha: 1, eval: 0 }, { evalsha: 1, eval: 0 }]);
+    });
+
+    it('minority acquired, quorum lost: our token is removed from that node only', async () => {
+      const [n1, n2, n3] = [node(DB[0]), node(DB[1]), node(DB[2])];
+      await holdOn([n2, n3], 'cc-minority');
+      const t = tk([n1, n2, n3]);
+      await sleep(100);
+      const perClient = counted([n1, n2, n3]);
+      await expect(t.acquire('cc-minority', { ttl: 5000 })).rejects.toThrow();
+      expect(await n1.get(`${P}:cc-minority`)).toBeNull();
+      expect(await n2.get(`${P}:cc-minority`)).toBe('someone-else');
+      expect(perClient.map((c) => c.eval)).toEqual([1, 0, 0]);
+    });
+
+    it('lost acknowledgement: a node that wrote our token but answered with an error is still cleaned', async () => {
+      const [raw1, n2, n3] = [node(DB[0]), node(DB[1]), node(DB[2])];
+      // The command runs on Redis, then the reply is "lost".
+      const n1 = new Proxy(raw1, {
+        get(target, prop, receiver) {
+          const value = Reflect.get(target, prop, receiver);
+          if (prop === 'evalsha') {
+            return (...args: unknown[]) =>
+              (value as (...a: unknown[]) => Promise<unknown>).apply(target, args).then(() => {
+                throw new Error('connection reset after write');
+              });
+          }
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      }) as unknown as Redis;
+      await holdOn([n2, n3], 'cc-lost-ack');
+      const t = tk([n1, n2, n3]);
+      await sleep(100);
+      await expect(t.acquire('cc-lost-ack', { ttl: 5000 })).rejects.toThrow();
+      expect(await raw1.get(`${P}:cc-lost-ack`)).toBeNull();
+    });
+
+    it('multi-key lock: full cleanup on every node, as before', async () => {
+      const [n1, n2, n3] = [node(DB[0]), node(DB[1]), node(DB[2])];
+      await holdOn([n2, n3], 'cc-mk-b');
+      const t = tk([n1, n2, n3]);
+      await sleep(100);
+      const perClient = counted([n1, n2, n3]);
+      await expect(t.acquire(['cc-mk-a', 'cc-mk-b'], { ttl: 5000 })).rejects.toThrow();
+      expect(await n1.get(`${P}:cc-mk-a`)).toBeNull();
+      expect(perClient.map((c) => c.eval)).toEqual([1, 1, 1]);
+    });
   });
 
   // ──────────────────────────────────────────────────────────────────
@@ -400,6 +486,31 @@ describe.skipIf(!available)('Audit 2026-11 regression (real Redis)', () => {
       for (let i = 0; i < 5; i++) await lock.extend(1500.5).catch(() => {});
       await lock.release();
       expect(await n.pttl(`${P}:r15`)).toBe(-2);
+    });
+
+    // Reported by a second reviewer (Codex, briefed that the breaker blocks
+    // release()): same root cause as R15, on the failed-acquire cleanup path.
+    knownBug('R15b a lost ack that opens the breaker does not leave our token behind', async () => {
+      const [raw1, n2, n3] = [node(DB[0]), node(DB[1]), node(DB[2])];
+      // The acquire runs on Redis, then the reply is "lost": the node holds our token.
+      const n1 = new Proxy(raw1, {
+        get(target, prop, receiver) {
+          const value = Reflect.get(target, prop, receiver);
+          if (prop === 'evalsha') {
+            return (...args: unknown[]) =>
+              (value as (...a: unknown[]) => Promise<unknown>).apply(target, args).then(() => {
+                throw new Error('connection reset after write');
+              });
+          }
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      }) as unknown as Redis;
+      for (const n of [n2, n3]) await n.set(`${P}:r15b`, 'someone-else', 'PX', 10000);
+      const t = tk([n1, n2, n3], { circuitBreaker: { failureThreshold: 1, resetTimeout: 60000 } });
+      await sleep(100);
+      await expect(t.acquire('r15b', { ttl: 10000 })).rejects.toThrow();
+      // That failure opened the breaker, which then rejects the cleanup locally.
+      expect(await raw1.get(`${P}:r15b`)).toBeNull();
     });
 
     knownBug('R16 Redis unavailable at construction does not block locking after recovery', async () => {

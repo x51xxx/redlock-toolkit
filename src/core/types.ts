@@ -306,7 +306,14 @@ export interface ILockToolkit {
   /** Execute operation across all clients with consensus */
   executeWithConsensus<T>(
     operation: (client: RedisClient) => Promise<T>,
-    cleanupContext?: { keys: string[]; identifier: string; script?: import("../utils/scripts").LuaScript; args?: (string | number)[] },
+    cleanupContext?: {
+      keys: string[];
+      identifier: string;
+      script?: import("../utils/scripts").LuaScript;
+      args?: (string | number)[];
+      /** Clients proven to hold none of our tokens; the cleanup skips them. */
+      skipClients?: ReadonlySet<RedisClient>;
+    },
     options?: { evaluateResult?: (result: unknown) => boolean; successPolicy?: 'quorum' | 'any' },
   ): Promise<LockExecutionResult>;
   /** Extend a lock */

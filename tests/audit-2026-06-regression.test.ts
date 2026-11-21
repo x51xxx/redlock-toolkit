@@ -173,8 +173,11 @@ describe('FIX #5: cache invalidation on release', () => {
 // ──────────────────────────────────────────────────────────────────
 // FIX #6 — consensus cleanup must cover all clients, not only voters
 // ──────────────────────────────────────────────────────────────────
-describe('FIX #6: consensus failure cleanup reaches every client', () => {
-  it('runs the cleanup script on all clients after a failed quorum', async () => {
+describe('FIX #6: consensus failure cleanup reaches every client that may hold our token', () => {
+  const cleanupCalls = (client: { eval: { mock: { calls: unknown[][] } } }) =>
+    client.eval.mock.calls.filter((c: unknown[]) => String(c[0]).includes('Release Script'));
+
+  it('cleans every node that acknowledged or failed, and skips nodes that answered 0 (single key)', async () => {
     const clients = createMockRedisClients(3);
     clients[0].evalsha.mockResolvedValue(1); // acquire succeeded here
     clients[1].evalsha.mockResolvedValue(0); // lock held by someone else
@@ -183,14 +186,40 @@ describe('FIX #6: consensus failure cleanup reaches every client', () => {
     const toolkit = new RedlockToolkit(createTestRedlockToolkitConfig(clients));
     await expect(toolkit.acquire('audit:contested-res')).rejects.toThrow();
 
-    // Cleanup uses client.eval with the release script source. A write that
-    // completed after the early-exit quorum decision lives on a client that
-    // never entered votesFor — it must still be cleaned.
+    // The node that took our token must be released.
+    expect(cleanupCalls(clients[0]).length).toBe(1);
+    // A single-key acquire script checks before it writes: an answer of 0
+    // proves the key carries another owner's token, so releasing there is a
+    // wasted round-trip (audit 2026-11 optimisation).
+    expect(cleanupCalls(clients[1]).length).toBe(0);
+    expect(cleanupCalls(clients[2]).length).toBe(0);
+  });
+
+  it('still cleans nodes whose outcome is unknown (error / lost ack)', async () => {
+    const clients = createMockRedisClients(3);
+    clients[0].evalsha.mockResolvedValue(0); // definitive: held by someone else
+    clients[1].evalsha.mockRejectedValue(new Error('ETIMEDOUT')); // may have written
+    clients[2].evalsha.mockRejectedValue(new Error('ECONNRESET'));
+
+    const toolkit = new RedlockToolkit(createTestRedlockToolkitConfig(clients));
+    await expect(toolkit.acquire('audit:unknown-outcome-res')).rejects.toThrow();
+
+    expect(cleanupCalls(clients[0]).length).toBe(0);
+    expect(cleanupCalls(clients[1]).length).toBe(1);
+    expect(cleanupCalls(clients[2]).length).toBe(1);
+  });
+
+  it('keeps the full cleanup for multi-key locks, even on nodes that answered 0', async () => {
+    const clients = createMockRedisClients(3);
+    clients[0].evalsha.mockResolvedValue(2); // both keys acquired here
+    clients[1].evalsha.mockResolvedValue(0); // SOME key is taken; another may still hold our token
+    clients[2].evalsha.mockResolvedValue(0);
+
+    const toolkit = new RedlockToolkit(createTestRedlockToolkitConfig(clients));
+    await expect(toolkit.acquire(['audit:multi-a', 'audit:multi-b'])).rejects.toThrow();
+
     for (const client of clients) {
-      const cleanupCalls = client.eval.mock.calls.filter((c: unknown[]) =>
-        String(c[0]).includes('Release Script'),
-      );
-      expect(cleanupCalls.length).toBeGreaterThanOrEqual(1);
+      expect(cleanupCalls(client).length).toBe(1);
     }
   });
 });

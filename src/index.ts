@@ -378,7 +378,19 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
    */
   public async executeWithConsensus<T>(
     operation: (client: RedisClient) => Promise<T>,
-    cleanupContext?: { keys: string[], identifier: string, script?: LuaScript, args?: (string | number)[] },
+    cleanupContext?: {
+      keys: string[];
+      identifier: string;
+      script?: LuaScript;
+      args?: (string | number)[];
+      /**
+       * Clients the caller has PROVEN hold none of our tokens (e.g. a
+       * single-key acquire script answered 0). They are skipped by the
+       * cleanup; every other client is cleaned. Read after the consensus
+       * round, when all in-flight operations have settled.
+       */
+      skipClients?: ReadonlySet<RedisClient>;
+    },
     options?: { evaluateResult?: (result: any) => boolean, successPolicy?: 'quorum' | 'any' }
   ): Promise<LockExecutionResult> {
     try {
@@ -399,10 +411,13 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
         // abandoned by the early-exit consensus loop (or one whose ack was
         // lost) may still have succeeded on its node after the quorum
         // decision. The cleanup script is ownership-checked, so it is a safe
-        // no-op on nodes that never stored our value.
+        // no-op on nodes that never stored our value. The only exception is
+        // a client the caller proved token-free (`skipClients`).
         const cleanupScript = cleanupContext.script ?? SCRIPTS.release;
         const cleanupArgs = cleanupContext.args ?? [cleanupContext.identifier];
-        const cleanupPromises = this.clients.map(client =>
+        const skip = cleanupContext.skipClients;
+        const cleanupTargets = skip ? this.clients.filter((client) => !skip.has(client)) : this.clients;
+        const cleanupPromises = cleanupTargets.map(client =>
           this.circuitBreaker.execute(this.getClientId(client), () =>
             client.eval(
               cleanupScript.source,
