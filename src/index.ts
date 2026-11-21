@@ -52,6 +52,7 @@ const DEFAULT_CONFIG = {
   retryJitter: 100,
   driftFactor: 0.01,
   autoExtendThreshold: 500,
+  splitRetries: 2,
   keyPrefix: "neolock",
   enableMetrics: true,
 };
@@ -128,6 +129,7 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
       retryJitter: this.config.defaultLockOptions.retryJitter!,
       driftFactor: this.config.defaultLockOptions.driftFactor!,
       autoExtendThreshold: this.config.defaultLockOptions.autoExtendThreshold!,
+      splitRetries: this.config.defaultLockOptions.splitRetries ?? DEFAULT_CONFIG.splitRetries,
     };
 
     this.circuitBreaker = new CircuitBreakerManager(this.config.circuitBreaker);
@@ -284,20 +286,18 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
     const scripts = Object.values(SCRIPTS);
     const promises: Promise<any>[] = [];
 
+    // Preloading is only an optimisation: executeScript() falls back to EVAL on NOSCRIPT. So it bypasses the
+    // circuit breaker. Counting it there let a Redis that was slow or not yet connected at startup open every
+    // node's breaker for resetTimeout (60 s by default) and block all locking after Redis had recovered (R16).
     for (const client of this.clients) {
       for (const script of scripts) {
         promises.push(
           Promise.resolve()
             .then(() => client.script("LOAD", script.source))
             .catch((error) => {
-              this.emit(
-                "error",
-                new RedisOperationError(
-                  "script_load",
-                  this.getClientId(client),
-                  error,
-                ),
-              );
+              if (this.listenerCount("error") > 0) {
+                this.emit("error", new RedisOperationError("script_load", this.getClientId(client), error));
+              }
             }),
         );
       }
@@ -319,6 +319,13 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
    */
   public getClientForRead(): RedisClient {
     return this.clients[0];
+  }
+
+  /**
+   * All Redis clients (nodes), in configuration order
+   */
+  public getClients(): readonly RedisClient[] {
+    return this.clients;
   }
 
   /**
@@ -1053,8 +1060,9 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
   async getSemaphoreStatus(
     resource: string,
     maxPermits: number,
+    options: { mode?: "counter" | "slots" } = {},
   ): Promise<SemaphoreStatus> {
-    return this.semaphoreStrategy.getStatus(resource, maxPermits);
+    return this.semaphoreStrategy.getStatus(resource, maxPermits, options.mode ?? "counter");
   }
 
   /**

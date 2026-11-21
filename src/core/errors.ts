@@ -12,8 +12,8 @@ export abstract class RedlockToolkitError extends Error {
   public readonly timestamp: number;
   public readonly context?: Record<string, unknown>;
 
-  constructor(message: string, context?: Record<string, unknown>) {
-    super(message);
+  constructor(message: string, context?: Record<string, unknown>, options?: { cause?: unknown }) {
+    super(message, options);
     this.name = this.constructor.name;
     this.timestamp = Date.now();
     this.context = context;
@@ -39,33 +39,40 @@ export abstract class RedlockToolkitError extends Error {
 }
 
 /**
- * Thrown when a resource is already locked
+ * Thrown when unable to acquire lock due to consensus failure
  */
-export class ResourceLockedError extends RedlockToolkitError {
-  public readonly resources: string[];
-  public readonly currentHolder?: string;
-
-  constructor(
-    resources: string[],
-    currentHolder?: string,
-    context?: Record<string, unknown>,
-  ) {
-    const resourceList = resources.join(", ");
-    const holderInfo = currentHolder ? ` (held by: ${currentHolder})` : "";
-    super(`Resources already locked: ${resourceList}${holderInfo}`, context);
-
-    this.resources = resources;
-    this.currentHolder = currentHolder;
-  }
+/** Outcome of one node in a consensus round. */
+export interface NodeOutcome {
+  /** Node id (`host:port`). */
+  node: string;
+  outcome: "acquired" | "busy" | "error";
+  error?: Error;
 }
 
 /**
- * Thrown when unable to acquire lock due to consensus failure
+ * Why an acquisition round failed:
+ * - `busy`: another owner holds the resource on enough nodes that we could not have won;
+ * - `split`: simultaneous contenders split the votes; nobody holds a quorum, so a quick retry usually wins;
+ * - `unavailable`: node errors/timeouts decided the round (infrastructure, not contention).
  */
+export type AcquireFailureKind = "busy" | "split" | "unavailable";
+
+export interface ConsensusErrorDetails {
+  stats?: LockStats;
+  kind?: AcquireFailureKind;
+  nodes?: NodeOutcome[];
+}
+
 export class ConsensusError extends RedlockToolkitError {
   public readonly attempts: Promise<LockStats>[];
   public readonly requiredQuorum: number;
   public readonly achievedVotes: number;
+  /** Synchronous copy of the failed round's stats (the same object `attempts[0]` resolves to). */
+  public readonly stats?: LockStats;
+  /** Why the round failed; set by the strategies for acquisition rounds. */
+  public readonly kind?: AcquireFailureKind;
+  /** Per-node outcomes of the failed round. */
+  public readonly nodes?: NodeOutcome[];
 
   constructor(
     message: string,
@@ -73,12 +80,105 @@ export class ConsensusError extends RedlockToolkitError {
     requiredQuorum: number,
     achievedVotes: number,
     context?: Record<string, unknown>,
+    details: ConsensusErrorDetails = {},
   ) {
     super(message, context);
     this.attempts = attempts;
     this.requiredQuorum = requiredQuorum;
     this.achievedVotes = achievedVotes;
+    this.stats = details.stats;
+    this.kind = details.kind;
+    this.nodes = details.nodes;
   }
+}
+
+/**
+ * Thrown when a resource is already locked.
+ *
+ * Two roles: inside a consensus round it is one node's vote against ("this node has the key taken"); at the
+ * top level `acquire()` throws it when the round failed because of contention (`kind` is `busy` or `split`).
+ * It extends ConsensusError, so code that catches ConsensusError keeps working.
+ */
+export class ResourceLockedError extends ConsensusError {
+  public readonly resources: string[];
+  public readonly currentHolder?: string;
+  /** True when votes split between simultaneous contenders (nobody holds a quorum). */
+  public readonly split: boolean;
+
+  constructor(
+    resources: string[],
+    currentHolder?: string,
+    context?: Record<string, unknown>,
+    round?: { stats: LockStats; nodes: NodeOutcome[]; split: boolean },
+  ) {
+    const resourceList = resources.join(", ");
+    const holderInfo = currentHolder ? ` (held by: ${currentHolder})` : "";
+    // Round-level errors keep the 1.1.0 ConsensusError wording as a suffix, for callers that match on it.
+    const quorumInfo = round ? ` (Failed to achieve quorum: ${round.stats.votesFor.size}/${round.stats.quorumSize} votes)` : "";
+    const message = round?.split
+      ? `Resources contended, votes split between simultaneous requests: ${resourceList}${quorumInfo}`
+      : `Resources already locked: ${resourceList}${holderInfo}${quorumInfo}`;
+    super(
+      message,
+      round ? [Promise.resolve(round.stats)] : [],
+      round?.stats.quorumSize ?? 0,
+      round?.stats.votesFor.size ?? 0,
+      context,
+      round ? { stats: round.stats, nodes: round.nodes, kind: round.split ? "split" : "busy" } : {},
+    );
+    this.resources = resources;
+    this.currentHolder = currentHolder;
+    this.split = round?.split ?? false;
+  }
+}
+
+/**
+ * Classify a failed acquisition round from its per-node votes. A node that answered "taken" votes with a
+ * ResourceLockedError (or a SemaphoreFullError); any other error is infrastructure.
+ */
+export function classifyAcquireRound(stats: LockStats): AcquireFailureKind {
+  let busy = 0;
+  for (const err of stats.votesAgainst.values()) {
+    if (err instanceof ResourceLockedError || err instanceof SemaphoreFullError) busy++;
+  }
+  const errors = stats.votesAgainst.size - busy;
+  const acquired = stats.votesFor.size;
+  if (busy === 0) return "unavailable";
+  // Had the failing nodes answered "yes", could we have won? Then the outage decided the round.
+  if (acquired + errors >= stats.quorumSize) return "unavailable";
+  if (acquired === 0) return "busy";
+  // We won some nodes. It is a split only if every "taken" answer named its holder and no single holder
+  // covers a quorum (owners scattered by simultaneous requests). One owner on a quorum, or an answer without
+  // a holder (a 1.1.0-era script), means somebody really holds it: retrying now is pointless.
+  const holders = new Map<string, number>();
+  for (const err of stats.votesAgainst.values()) {
+    if (!(err instanceof ResourceLockedError)) continue;
+    if (!err.currentHolder) return "busy";
+    holders.set(err.currentHolder, (holders.get(err.currentHolder) ?? 0) + 1);
+  }
+  return [...holders.values()].some((n) => n >= stats.quorumSize) ? "busy" : "split";
+}
+
+/** The holder reported by most nodes in a failed round, if the nodes reported one. */
+export function dominantHolder(stats: LockStats): string | undefined {
+  const holders = new Map<string, number>();
+  for (const err of stats.votesAgainst.values()) {
+    if (err instanceof ResourceLockedError && err.currentHolder) {
+      holders.set(err.currentHolder, (holders.get(err.currentHolder) ?? 0) + 1);
+    }
+  }
+  let best: string | undefined;
+  let bestCount = 0;
+  for (const [holder, count] of holders) {
+    if (count > bestCount) [best, bestCount] = [holder, count];
+  }
+  return best;
+}
+
+/** True when an acquisition failed because the resource is contended, with or without retries. */
+export function isResourceLocked(error: unknown): boolean {
+  if (error instanceof ResourceLockedError) return true;
+  return error instanceof LockTimeoutError && error.cause instanceof ResourceLockedError;
 }
 
 /**
@@ -87,18 +187,24 @@ export class ConsensusError extends RedlockToolkitError {
 export class LockTimeoutError extends RedlockToolkitError {
   public readonly timeoutMs: number;
   public readonly attemptsCount: number;
+  /** Why the last attempt failed (`busy`, `split` or `unavailable`); the error itself is in `cause`. */
+  public readonly lastFailure?: AcquireFailureKind;
 
   constructor(
     timeoutMs: number,
     attemptsCount: number,
     context?: Record<string, unknown>,
+    lastError?: Error,
   ) {
     super(
-      `Lock acquisition timed out after ${timeoutMs}ms (${attemptsCount} attempts)`,
+      `Lock acquisition timed out after ${timeoutMs}ms (${attemptsCount} attempts)` +
+        (lastError ? `: ${lastError.message}` : ""),
       context,
+      lastError ? { cause: lastError } : undefined,
     );
     this.timeoutMs = timeoutMs;
     this.attemptsCount = attemptsCount;
+    this.lastFailure = lastError instanceof ConsensusError ? lastError.kind : undefined;
   }
 }
 
@@ -492,7 +598,7 @@ export function getRetryDelay(
     // Moderate delay for full semaphore
     multiplier = 1.5;
   } else if (error instanceof ResourceLockedError) {
-    // Longer delay for resource conflicts
+    // Longer delay for resource conflicts. (In 1.1.0 a contended round surfaced as ConsensusError, x1.5.)
     multiplier = 2;
   } else if (error instanceof ConsensusError) {
     // Moderate delay for consensus failures

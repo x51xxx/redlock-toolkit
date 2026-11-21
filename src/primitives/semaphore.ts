@@ -15,6 +15,8 @@ export interface SemaphorePermitManager {
 export interface RequiredSemaphoreInternalOptions {
   ttl: number;
   autoExtendThreshold: number;
+  /** Slot index when the semaphore runs in `slots` mode */
+  slot?: number;
 }
 
 export class SemaphorePermit {
@@ -37,6 +39,11 @@ export class SemaphorePermit {
 
   get expiration(): number {
     return this._expiration;
+  }
+
+  /** Slot index in `slots` mode; undefined in `counter` mode */
+  get slot(): number | undefined {
+    return this.options.slot;
   }
 
   get extensions(): number {

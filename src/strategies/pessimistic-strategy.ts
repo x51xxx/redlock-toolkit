@@ -6,6 +6,9 @@ import {
   LockTimeoutError,
   isRetryableError,
   getRetryDelay,
+  classifyAcquireRound,
+  dominantHolder,
+  NodeOutcome,
 } from "../core/errors";
 import { SCRIPTS } from "../utils/scripts";
 
@@ -22,6 +25,7 @@ export class PessimisticLockStrategy {
     let attempts = 0;
     const maxAttempts = options.retryCount === -1 ? Infinity : options.retryCount + 1;
 
+    let splitRetriesLeft = options.splitRetries ?? 0;
     let acquired = false;
     while (attempts < maxAttempts && !acquired) {
       attempts++;
@@ -44,9 +48,10 @@ export class PessimisticLockStrategy {
             options.ttl,
           ]);
 
-          if (response === 0) {
+          // The script answers with the current holder's token (0 from 1.1.0-era scripts or mocks).
+          if (response === 0 || typeof response === "string") {
             answeredBusy.add(client);
-            throw new ResourceLockedError(resources);
+            throw new ResourceLockedError(resources, typeof response === "string" ? response : undefined);
           }
 
           return response;
@@ -54,7 +59,15 @@ export class PessimisticLockStrategy {
 
         acquired = true;
       } catch (error) {
-        lastError = error as Error;
+        lastError = this.describeFailure(error as Error, resources);
+        // Votes split between simultaneous contenders: nobody holds a quorum, so a quick retry usually wins.
+        // These retries do not spend retryCount.
+        if (lastError instanceof ResourceLockedError && lastError.split && splitRetriesLeft > 0) {
+          splitRetriesLeft--;
+          attempts--;
+          await new Promise((resolve) => setTimeout(resolve, 5 + Math.random() * 20));
+          continue;
+        }
         if (!isRetryableError(lastError)) break;
         if (attempts < maxAttempts) {
           const delay = getRetryDelay(lastError, options.retryDelay, options.retryJitter);
@@ -72,11 +85,11 @@ export class PessimisticLockStrategy {
     if (!acquired) {
       this.toolkit.metrics.recordAcquisitionFailed(resources, lastError || new Error("Unknown error"), attempts, Date.now() - startTime);
       if (attempts >= maxAttempts && maxAttempts > 1) {
-        throw new LockTimeoutError(Date.now() - startTime, attempts);
+        throw new LockTimeoutError(Date.now() - startTime, attempts, undefined, lastError);
       } else if (lastError instanceof ConsensusError) {
-        throw lastError;
+        throw lastError; // ResourceLockedError (busy/split) or ConsensusError (unavailable)
       } else if (!lastError || isRetryableError(lastError)) {
-        throw new LockTimeoutError(Date.now() - startTime, attempts);
+        throw new LockTimeoutError(Date.now() - startTime, attempts, undefined, lastError);
       } else {
         throw lastError;
       }
@@ -109,5 +122,31 @@ export class PessimisticLockStrategy {
     this.toolkit.metrics.recordLockAcquired(identifier, resources, Date.now() - startTime, options.ttl);
 
     return lock;
+  }
+
+  /**
+   * Turn a failed round into the error the caller can act on: ResourceLockedError for contention
+   * (busy or split votes), ConsensusError with kind 'unavailable' for infrastructure trouble.
+   */
+  private describeFailure(error: Error, resources: string[]): Error {
+    if (!(error instanceof ConsensusError) || error instanceof ResourceLockedError || !error.stats) return error;
+    const stats = error.stats;
+    const kind = classifyAcquireRound(stats);
+    const nodes: NodeOutcome[] = [
+      ...[...stats.votesFor].map((c) => ({ node: this.toolkit.getClientId(c), outcome: "acquired" as const })),
+      ...[...stats.votesAgainst].map(([c, err]) => ({
+        node: this.toolkit.getClientId(c),
+        outcome: err instanceof ResourceLockedError ? ("busy" as const) : ("error" as const),
+        error: err,
+      })),
+    ];
+    if (kind === "unavailable") {
+      return new ConsensusError(error.message, error.attempts, error.requiredQuorum, error.achievedVotes, error.context, {
+        stats,
+        kind,
+        nodes,
+      });
+    }
+    return new ResourceLockedError(resources, dominantHolder(stats), undefined, { stats, nodes, split: kind === "split" });
   }
 }

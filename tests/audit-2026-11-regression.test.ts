@@ -557,7 +557,7 @@ describe.skipIf(!available)('Audit 2026-11 regression (real Redis)', () => {
       expect(await live.get(`${P}:r21:version`)).toBeNull();
     });
 
-    knownBug('R22 a contended acquire() throws ResourceLockedError', async () => {
+    it('R22 a contended acquire() throws ResourceLockedError', async () => {
       const t = tk([node(DB[0])]);
       await t.acquire('r22', { ttl: 5000 });
       const err = await t.acquire('r22', { ttl: 5000 }).catch((e) => e);

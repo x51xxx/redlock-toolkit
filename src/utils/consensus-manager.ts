@@ -127,6 +127,8 @@ export class ConsensusManager {
         [Promise.resolve(stats)],
         quorumSize,
         votesFor.size,
+        undefined,
+        { stats },
       );
     }
 

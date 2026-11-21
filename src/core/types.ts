@@ -26,6 +26,11 @@ export interface LockOptions {
   autoExtendThreshold?: number;
   /** Custom lock identifier */
   identifier?: string;
+  /**
+   * Quick retries (5–25 ms apart) when simultaneous contenders split the votes and nobody holds a quorum.
+   * They do not count toward retryCount. Default 2; 0 restores the 1.1.0 behaviour.
+   */
+  splitRetries?: number;
 }
 
 /**
@@ -332,6 +337,10 @@ export interface ILockToolkit {
   readonly pubSubWaiter: import("../pubsub/pubsub-waiter").PubSubWaiter | null;
   /** Get a single Redis client for non-consensus read operations */
   getClientForRead(): RedisClient;
+  /** All Redis clients (nodes), in configuration order */
+  getClients(): readonly RedisClient[];
+  /** Stable node id (`host:port`) of a client */
+  getClientId(client: RedisClient): string;
 }
 
 /**
@@ -340,6 +349,14 @@ export interface ILockToolkit {
 export interface SemaphoreOptions {
   /** Maximum number of concurrent permit holders */
   maxPermits: number;
+  /**
+   * How permits are counted across nodes.
+   * - `counter` (default in 1.x): one ZSET per node. Exact on a single node; on several nodes up to
+   *   ⌊N·K/(⌊N/2⌋+1)⌋ holders can be admitted.
+   * - `slots`: K mutex slots, each acquired on a quorum. Never more than K holders (under the usual Redlock
+   *   timing assumptions). Keys differ from `counter`, so all clients of one semaphore must use the same mode.
+   */
+  mode?: "counter" | "slots";
   /** Time to live for each permit in milliseconds */
   ttl?: number;
   /** Maximum number of retry attempts when semaphore is full */

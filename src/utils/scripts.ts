@@ -23,7 +23,7 @@ local data = ARGV[3]
 for i = 1, #KEYS do
     local current = redis.call('GET', KEYS[i])
     if current and current ~= identifier then
-        return 0  -- Lock exists and is held by different client
+        return current  -- Lock exists and is held by a different client: report who (1.1.0 returned 0)
     end
 end
 
@@ -521,6 +521,56 @@ return result
 `;
 
 /**
+ * Slot semaphore: claim the first free slot from the caller's candidate list.
+ * The caller sends the SAME ordered list to every node, so nodes in the same state pick the same slot.
+ */
+export const SEMAPHORE_SLOT_ACQUIRE_SCRIPT = `
+-- RedlockToolkit Semaphore Slot Acquire Script
+-- KEYS[1..n]: candidate slot keys, in the order this caller tries them
+-- ARGV[1]: permit identifier
+-- ARGV[2]: TTL in milliseconds
+-- Returns the 1-based index of the claimed (or already held) candidate, or 0 when all are taken.
+
+local id = ARGV[1]
+local ttl = tonumber(ARGV[2])
+local free = 0
+for i = 1, #KEYS do
+    local holder = redis.call('GET', KEYS[i])
+    if holder == id then
+        redis.call('PEXPIRE', KEYS[i], ttl)  -- idempotent re-acquire
+        return i
+    end
+    if not holder and free == 0 then
+        free = i
+    end
+end
+if free > 0 then
+    redis.call('SET', KEYS[free], id, 'PX', ttl)
+end
+return free
+`;
+
+/**
+ * Slot semaphore status: holders of all slots on one node.
+ */
+export const SEMAPHORE_SLOT_STATUS_SCRIPT = `
+-- RedlockToolkit Semaphore Slot Status Script
+-- KEYS[1..n]: all slot keys
+-- Returns a flat array [index, holder, pttl, ...] for held slots.
+
+local out = {}
+for i = 1, #KEYS do
+    local holder = redis.call('GET', KEYS[i])
+    if holder then
+        out[#out + 1] = i
+        out[#out + 1] = holder
+        out[#out + 1] = redis.call('PTTL', KEYS[i])
+    end
+end
+return out
+`;
+
+/**
  * Script for creating a CountDownLatch.
  */
 export const LATCH_CREATE_SCRIPT = `
@@ -638,6 +688,8 @@ export const SCRIPT_HASHES = {
   semaphoreRelease: createHash("sha1").update(SEMAPHORE_RELEASE_SCRIPT).digest("hex"),
   semaphoreExtend: createHash("sha1").update(SEMAPHORE_EXTEND_SCRIPT).digest("hex"),
   semaphoreStatus: createHash("sha1").update(SEMAPHORE_STATUS_SCRIPT).digest("hex"),
+  semaphoreSlotAcquire: createHash("sha1").update(SEMAPHORE_SLOT_ACQUIRE_SCRIPT).digest("hex"),
+  semaphoreSlotStatus: createHash("sha1").update(SEMAPHORE_SLOT_STATUS_SCRIPT).digest("hex"),
   latchCreate: createHash("sha1").update(LATCH_CREATE_SCRIPT).digest("hex"),
   latchCountDown: createHash("sha1").update(LATCH_COUNTDOWN_SCRIPT).digest("hex"),
   latchStatus: createHash("sha1").update(LATCH_STATUS_SCRIPT).digest("hex"),
@@ -707,6 +759,14 @@ export const SCRIPTS: Record<string, LuaScript> = {
     source: SEMAPHORE_STATUS_SCRIPT,
     hash: SCRIPT_HASHES.semaphoreStatus,
   },
+  semaphoreSlotAcquire: {
+    source: SEMAPHORE_SLOT_ACQUIRE_SCRIPT,
+    hash: SCRIPT_HASHES.semaphoreSlotAcquire,
+  },
+  semaphoreSlotStatus: {
+    source: SEMAPHORE_SLOT_STATUS_SCRIPT,
+    hash: SCRIPT_HASHES.semaphoreSlotStatus,
+  },
   latchCreate: {
     source: LATCH_CREATE_SCRIPT,
     hash: SCRIPT_HASHES.latchCreate,
@@ -738,6 +798,8 @@ export const scripts = {
   semaphoreRelease: SEMAPHORE_RELEASE_SCRIPT,
   semaphoreExtend: SEMAPHORE_EXTEND_SCRIPT,
   semaphoreStatus: SEMAPHORE_STATUS_SCRIPT,
+  semaphoreSlotAcquire: SEMAPHORE_SLOT_ACQUIRE_SCRIPT,
+  semaphoreSlotStatus: SEMAPHORE_SLOT_STATUS_SCRIPT,
   latchCreate: LATCH_CREATE_SCRIPT,
   latchCountDown: LATCH_COUNTDOWN_SCRIPT,
   latchStatus: LATCH_STATUS_SCRIPT,
