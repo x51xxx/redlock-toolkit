@@ -3,6 +3,7 @@
  * Comprehensive error handling with detailed context
  */
 
+import { createHash } from "crypto";
 import { LockStats } from "./types";
 
 /**
@@ -96,39 +97,39 @@ export class ConsensusError extends RedlockToolkitError {
  * Thrown when a resource is already locked.
  *
  * Two roles: inside a consensus round it is one node's vote against ("this node has the key taken"); at the
- * top level `acquire()` throws it when the round failed because of contention (`kind` is `busy` or `split`).
- * It extends ConsensusError, so code that catches ConsensusError keeps working.
+ * top level `acquire()` throws it when somebody else holds the resource (`kind: 'busy'`). A split vote is NOT a
+ * ResourceLockedError (nobody holds the resource, so "skip, another worker has it" would be wrong): it surfaces
+ * as ConsensusError with `kind: 'split'`. It extends ConsensusError, so code that catches ConsensusError keeps working.
  */
 export class ResourceLockedError extends ConsensusError {
   public readonly resources: string[];
   public readonly currentHolder?: string;
-  /** True when votes split between simultaneous contenders (nobody holds a quorum). */
-  public readonly split: boolean;
+  /** First 16 hex chars of sha1(holder token); compare with holderFingerprint(lock.identifier). */
+  public readonly holderFingerprint?: string;
 
   constructor(
     resources: string[],
     currentHolder?: string,
     context?: Record<string, unknown>,
-    round?: { stats: LockStats; nodes: NodeOutcome[]; split: boolean },
+    round?: { stats: LockStats; nodes: NodeOutcome[] },
+    holderFingerprint?: string,
   ) {
     const resourceList = resources.join(", ");
     const holderInfo = currentHolder ? ` (held by: ${currentHolder})` : "";
     // Round-level errors keep the 1.1.0 ConsensusError wording as a suffix, for callers that match on it.
     const quorumInfo = round ? ` (Failed to achieve quorum: ${round.stats.votesFor.size}/${round.stats.quorumSize} votes)` : "";
-    const message = round?.split
-      ? `Resources contended, votes split between simultaneous requests: ${resourceList}${quorumInfo}`
-      : `Resources already locked: ${resourceList}${holderInfo}${quorumInfo}`;
+    const message = `Resources already locked: ${resourceList}${holderInfo}${quorumInfo}`;
     super(
       message,
       round ? [Promise.resolve(round.stats)] : [],
       round?.stats.quorumSize ?? 0,
       round?.stats.votesFor.size ?? 0,
       context,
-      round ? { stats: round.stats, nodes: round.nodes, kind: round.split ? "split" : "busy" } : {},
+      round ? { stats: round.stats, nodes: round.nodes, kind: "busy" } : {},
     );
     this.resources = resources;
     this.currentHolder = currentHolder;
-    this.split = round?.split ?? false;
+    this.holderFingerprint = holderFingerprint;
   }
 }
 
@@ -146,25 +147,28 @@ export function classifyAcquireRound(stats: LockStats): AcquireFailureKind {
   if (busy === 0) return "unavailable";
   // Had the failing nodes answered "yes", could we have won? Then the outage decided the round.
   if (acquired + errors >= stats.quorumSize) return "unavailable";
-  if (acquired === 0) return "busy";
-  // We won some nodes. It is a split only if every "taken" answer named its holder and no single holder
-  // covers a quorum (owners scattered by simultaneous requests). One owner on a quorum, or an answer without
-  // a holder (a 1.1.0-era script), means somebody really holds it: retrying now is pointless.
+  // It is a split only if every "taken" answer named its holder and no single holder covers a quorum: owners
+  // scattered by simultaneous requests, nobody holds the resource. One owner on a quorum, or an answer without a
+  // holder (1.1.0-era script, mocks, semaphores), means somebody really holds it.
   const holders = new Map<string, number>();
   for (const err of stats.votesAgainst.values()) {
-    if (!(err instanceof ResourceLockedError)) continue;
-    if (!err.currentHolder) return "busy";
-    holders.set(err.currentHolder, (holders.get(err.currentHolder) ?? 0) + 1);
+    if (!(err instanceof ResourceLockedError) || !err.holderFingerprint) return "busy";
+    holders.set(err.holderFingerprint, (holders.get(err.holderFingerprint) ?? 0) + 1);
   }
   return [...holders.values()].some((n) => n >= stats.quorumSize) ? "busy" : "split";
 }
 
-/** The holder reported by most nodes in a failed round, if the nodes reported one. */
+/** Fingerprint of a lock token as reported by contended acquires (`ResourceLockedError.holderFingerprint`). */
+export function holderFingerprint(identifier: string): string {
+  return createHash("sha1").update(identifier).digest("hex").slice(0, 16);
+}
+
+/** The holder fingerprint reported by most nodes in a failed round, if the nodes reported one. */
 export function dominantHolder(stats: LockStats): string | undefined {
   const holders = new Map<string, number>();
   for (const err of stats.votesAgainst.values()) {
-    if (err instanceof ResourceLockedError && err.currentHolder) {
-      holders.set(err.currentHolder, (holders.get(err.currentHolder) ?? 0) + 1);
+    if (err instanceof ResourceLockedError && err.holderFingerprint) {
+      holders.set(err.holderFingerprint, (holders.get(err.holderFingerprint) ?? 0) + 1);
     }
   }
   let best: string | undefined;

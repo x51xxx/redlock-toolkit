@@ -23,7 +23,9 @@ local data = ARGV[3]
 for i = 1, #KEYS do
     local current = redis.call('GET', KEYS[i])
     if current and current ~= identifier then
-        return current  -- Lock exists and is held by a different client: report who (1.1.0 returned 0)
+        -- Lock exists and is held by a different client. Report a fingerprint of the holder, never the
+        -- token itself: the token is an ownership capability (it can release or extend the lock).
+        return string.sub(redis.sha1hex(current), 1, 16)
     end
 end
 

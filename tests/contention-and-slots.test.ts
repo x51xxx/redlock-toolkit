@@ -12,6 +12,7 @@ import {
   ResourceLockedError,
   SemaphoreFullError,
   classifyAcquireRound,
+  holderFingerprint,
   isResourceLocked,
 } from '../src/core/errors';
 import type { LockStats, RedisClient } from '../src/core/types';
@@ -90,12 +91,13 @@ describe('classifyAcquireRound', () => {
   it('one holder on a quorum is busy even when we won a node; scattered holders are a split', () => {
     const mk = (holders: string[], acquired: number): LockStats => {
       const votesAgainst = new Map<RedisClient, Error>();
-      holders.forEach((h, k) => votesAgainst.set(c(200 + k), new ResourceLockedError(['r'], h)));
+      holders.forEach((h, k) => votesAgainst.set(c(200 + k), new ResourceLockedError(['r'], undefined, undefined, undefined, h)));
       const n = acquired + holders.length;
       return { totalClients: n, quorumSize: Math.floor(n / 2) + 1, votesFor: new Set(Array.from({ length: acquired }, (_, k) => c(k))), votesAgainst, startTime: 0 };
     };
     expect(classifyAcquireRound(mk(['A', 'A'], 1))).toBe('busy');
     expect(classifyAcquireRound(mk(['A', 'B'], 1))).toBe('split');
+    expect(classifyAcquireRound(mk(['A', 'B', 'C'], 0))).toBe('split'); // nobody holds it, even though we won nothing
     expect(classifyAcquireRound(stats(1, 2, 0))).toBe('busy'); // holders unknown (1.1.0 scripts, mocks): no split retries
   });
   it.each([
@@ -113,13 +115,13 @@ describe('classifyAcquireRound', () => {
 describe.skipIf(!available)('typed contention errors (real Redis)', () => {
   it('busy: ResourceLockedError that is still a ConsensusError, with per-node outcomes', async () => {
     const [n1, n2, n3] = [node(DB[0]), node(DB[1]), node(DB[2])];
-    await tk([n1, n2, n3]).acquire('busy');
+    const held = await tk([n1, n2, n3]).acquire('busy');
     const err = await tk([n1, n2, n3]).acquire('busy').catch((e) => e);
     expect(err).toBeInstanceOf(ResourceLockedError);
     expect(err).toBeInstanceOf(ConsensusError); // code that catches ConsensusError keeps working
     expect(err.kind).toBe('busy');
-    expect(err.split).toBe(false);
-    expect(typeof err.currentHolder).toBe('string'); // the holder's token, as the docs always promised
+    expect(err.currentHolder).toBeUndefined(); // the raw token is an ownership capability: never exposed
+    expect(err.holderFingerprint).toBe(holderFingerprint(held.identifier));
     expect(err.nodes.map((n: { outcome: string }) => n.outcome)).toEqual(['busy', 'busy', 'busy']);
     expect((await err.attempts[0]).votesAgainst.size).toBe(3); // 1.1.0 workaround still works
     expect(isResourceLocked(err)).toBe(true);
@@ -143,7 +145,7 @@ describe.skipIf(!available)('typed contention errors (real Redis)', () => {
     expect(isResourceLocked(err)).toBe(false);
   });
 
-  it('split votes: splitRetries: 0 leaves the resource unowned; the default retries pick exactly one winner', async () => {
+  it('split votes: splitRetries: 0 reports kind "split" (not busy); the default retries pick exactly one winner', async () => {
     const run = async (key: string, splitRetries?: number) => {
       const [n1, n2, n3] = [node(DB[0]), node(DB[1]), node(DB[2])];
       const opts = splitRetries === undefined ? {} : { splitRetries };
@@ -157,8 +159,11 @@ describe.skipIf(!available)('typed contention errors (real Redis)', () => {
     const noRetry = await run('split-0', 0);
     expect(noRetry.filter((r) => r.status === 'fulfilled')).toHaveLength(0);
     for (const r of noRetry) {
-      expect((r as PromiseRejectedResult).reason).toBeInstanceOf(ResourceLockedError);
-      expect((r as PromiseRejectedResult).reason.split).toBe(true);
+      const reason = (r as PromiseRejectedResult).reason;
+      expect(reason).toBeInstanceOf(ConsensusError);
+      expect(reason).not.toBeInstanceOf(ResourceLockedError); // nobody holds it: "another worker has it" would be wrong
+      expect(reason.kind).toBe('split');
+      expect(isResourceLocked(reason)).toBe(false);
     }
     const withRetry = await run('split-default');
     expect(withRetry.filter((r) => r.status === 'fulfilled')).toHaveLength(1);

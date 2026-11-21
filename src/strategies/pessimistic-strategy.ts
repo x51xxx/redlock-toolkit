@@ -48,10 +48,10 @@ export class PessimisticLockStrategy {
             options.ttl,
           ]);
 
-          // The script answers with the current holder's token (0 from 1.1.0-era scripts or mocks).
+          // The script answers with a fingerprint of the current holder (0 from 1.1.0-era scripts or mocks).
           if (response === 0 || typeof response === "string") {
             answeredBusy.add(client);
-            throw new ResourceLockedError(resources, typeof response === "string" ? response : undefined);
+            throw new ResourceLockedError(resources, undefined, undefined, undefined, typeof response === "string" ? response : undefined);
           }
 
           return response;
@@ -62,7 +62,7 @@ export class PessimisticLockStrategy {
         lastError = this.describeFailure(error as Error, resources);
         // Votes split between simultaneous contenders: nobody holds a quorum, so a quick retry usually wins.
         // These retries do not spend retryCount.
-        if (lastError instanceof ResourceLockedError && lastError.split && splitRetriesLeft > 0) {
+        if (lastError instanceof ConsensusError && lastError.kind === "split" && splitRetriesLeft > 0) {
           splitRetriesLeft--;
           attempts--;
           await new Promise((resolve) => setTimeout(resolve, 5 + Math.random() * 20));
@@ -87,7 +87,7 @@ export class PessimisticLockStrategy {
       if (attempts >= maxAttempts && maxAttempts > 1) {
         throw new LockTimeoutError(Date.now() - startTime, attempts, undefined, lastError);
       } else if (lastError instanceof ConsensusError) {
-        throw lastError; // ResourceLockedError (busy/split) or ConsensusError (unavailable)
+        throw lastError; // ResourceLockedError (busy) or ConsensusError (split / unavailable)
       } else if (!lastError || isRetryableError(lastError)) {
         throw new LockTimeoutError(Date.now() - startTime, attempts, undefined, lastError);
       } else {
@@ -125,8 +125,8 @@ export class PessimisticLockStrategy {
   }
 
   /**
-   * Turn a failed round into the error the caller can act on: ResourceLockedError for contention
-   * (busy or split votes), ConsensusError with kind 'unavailable' for infrastructure trouble.
+   * Turn a failed round into the error the caller can act on: ResourceLockedError when somebody holds the
+   * resource, ConsensusError with kind 'split' (votes scattered, nobody holds it) or 'unavailable' (infrastructure).
    */
   private describeFailure(error: Error, resources: string[]): Error {
     if (!(error instanceof ConsensusError) || error instanceof ResourceLockedError || !error.stats) return error;
@@ -140,13 +140,13 @@ export class PessimisticLockStrategy {
         error: err,
       })),
     ];
-    if (kind === "unavailable") {
+    if (kind !== "busy") {
       return new ConsensusError(error.message, error.attempts, error.requiredQuorum, error.achievedVotes, error.context, {
         stats,
         kind,
         nodes,
       });
     }
-    return new ResourceLockedError(resources, dominantHolder(stats), undefined, { stats, nodes, split: kind === "split" });
+    return new ResourceLockedError(resources, undefined, undefined, { stats, nodes }, dominantHolder(stats));
   }
 }
