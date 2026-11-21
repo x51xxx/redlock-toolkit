@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Script preloading no longer goes through the circuit breaker (audit finding R16). The constructor sends one `SCRIPT LOAD` per Lua script to every client, and every script already falls back from EVALSHA to EVAL on NOSCRIPT, so the preload is only an optimisation. Through the breaker, loads that failed — Redis not yet connected — or merely did not settle within `operationTimeout` — an event loop busy for a moment after construction is enough, because the breaker's timers run before the socket replies are read — counted as consecutive failures, opened the breaker and refused every lock on a healthy Redis for `resetTimeout` (60 s by default). A failed load is still reported as an `error` event (`RedisOperationError`, operation `script_load`). Pinned by `tests/preload-breaker.test.ts` and the R16 regression test, now a plain test.
+
+### Changed
+
+- `CHANGELOG.md` is now included in the npm package.
+- Changelog: 0.9.2 and 0.10.0 are marked as never published to npm, and links that pointed at tags that do not exist now point at commits or at the npm versions.
+
 ## [1.1.0] - 2026-11-21
 
 Fixes for the critical findings of the November 2026 audit (R1, R6, R14, R19), each pinned by a real-Redis regression test, plus a cheaper cleanup after contended acquire attempts and less per-call allocation in the consensus loop.
@@ -70,6 +79,8 @@ Stabilization release driven by a full distributed-locking code audit (internal 
 
 ## [0.10.0] - 2026-02-11
 
+_Not published to npm: these changes were first released in 1.0.0._
+
 ### Added
 
 - Distributed semaphore primitive (`acquireSemaphore`, `SemaphorePermit`).
@@ -104,6 +115,8 @@ Stabilization release driven by a full distributed-locking code audit (internal 
 - Latch polling loop ignored the configured `pollInterval`, always using the default. Added `pollInterval` getter to `CountDownLatch`.
 
 ## [0.9.2] - 2025-09-08
+
+_Not published to npm: these changes were first released in 1.0.0._
 
 ### Changed
 
@@ -148,8 +161,8 @@ Stabilization release driven by a full distributed-locking code audit (internal 
 
 [Unreleased]: https://github.com/x51xxx/redlock-toolkit/compare/v1.1.0...HEAD
 [1.1.0]: https://github.com/x51xxx/redlock-toolkit/compare/v1.0.0...v1.1.0
-[1.0.0]: https://github.com/x51xxx/redlock-toolkit/compare/v0.10.0...v1.0.0
-[0.10.0]: https://github.com/x51xxx/redlock-toolkit/compare/v0.9.2...v0.10.0
-[0.9.2]: https://github.com/x51xxx/redlock-toolkit/compare/v0.9.1...v0.9.2
-[0.9.1]: https://github.com/x51xxx/redlock-toolkit/compare/v0.9.0...v0.9.1
-[0.9.0]: https://github.com/x51xxx/redlock-toolkit/releases/tag/v0.9.0
+[1.0.0]: https://github.com/x51xxx/redlock-toolkit/compare/644e4da5f41ca0f32ea5bc8876315c7078fe715a...v1.0.0
+[0.10.0]: https://github.com/x51xxx/redlock-toolkit/commit/644e4da5f41ca0f32ea5bc8876315c7078fe715a
+[0.9.2]: https://github.com/x51xxx/redlock-toolkit/commit/92652dab0ef7753ed52b267228522b054bb042e4
+[0.9.1]: https://www.npmjs.com/package/@trishchuk/redlock-toolkit/v/0.9.1
+[0.9.0]: https://www.npmjs.com/package/@trishchuk/redlock-toolkit/v/0.9.0

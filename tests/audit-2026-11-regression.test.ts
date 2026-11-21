@@ -274,6 +274,19 @@ describe.skipIf(!available)('Audit 2026-11 regression (real Redis)', () => {
     expect(counts.eval ?? 0).toBe(0);
   });
 
+  // Fixed after 1.1.0: script preloading no longer goes through the circuit
+  // breaker (see also tests/preload-breaker.test.ts).
+  describe('R16: Redis unavailable at construction does not block locking', () => {
+    it('locking works once the connection is up, though every script preload failed', async () => {
+      const c = node(DB[0], { lazyConnect: true, enableOfflineQueue: false });
+      const t = tk([c]); // script preload fails: not connected yet
+      await sleep(300);
+      expect(c.status).toBe('ready');
+      const lock = await t.acquire('r16', { ttl: 1000 });
+      expect(lock.isValid).toBe(true);
+    });
+  });
+
   // ──────────────────────────────────────────────────────────────────
   // Optimisation: cleanup after a failed quorum skips nodes that PROVED
   // they hold none of our tokens (single-key acquire answered 0)
@@ -511,15 +524,6 @@ describe.skipIf(!available)('Audit 2026-11 regression (real Redis)', () => {
       await expect(t.acquire('r15b', { ttl: 10000 })).rejects.toThrow();
       // That failure opened the breaker, which then rejects the cleanup locally.
       expect(await raw1.get(`${P}:r15b`)).toBeNull();
-    });
-
-    knownBug('R16 Redis unavailable at construction does not block locking after recovery', async () => {
-      const c = node(DB[0], { lazyConnect: true, enableOfflineQueue: false });
-      const t = tk([c]); // script preload fails: not connected yet
-      await sleep(300);
-      expect(c.status).toBe('ready');
-      const lock = await t.acquire('r16', { ttl: 1000 });
-      expect(lock.isValid).toBe(true);
     });
 
     knownBug('R17 latch await() sees a countDown() that lands while SUBSCRIBE is in flight', async () => {

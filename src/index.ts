@@ -269,7 +269,16 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
   }
 
   /**
-   * Preload Lua scripts on all clients
+   * Preload Lua scripts on all clients.
+   *
+   * An optimisation only: every script runs through `executeScript`, which
+   * falls back from EVALSHA to EVAL on NOSCRIPT. So the loads deliberately
+   * bypass the circuit breaker. Through it, ~16 loads per client that failed —
+   * or merely did not settle within `operationTimeout`, which an event loop
+   * busy for a moment after construction is enough for — counted as
+   * consecutive failures, opened the breaker and refused every lock on a
+   * healthy Redis for `resetTimeout`. A failed load is still reported as an
+   * `error` event.
    */
   private async preloadScripts(): Promise<void> {
     const scripts = Object.values(SCRIPTS);
@@ -278,10 +287,8 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
     for (const client of this.clients) {
       for (const script of scripts) {
         promises.push(
-          this.circuitBreaker
-            .execute(this.getClientId(client), () =>
-              client.script("LOAD", script.source),
-            )
+          Promise.resolve()
+            .then(() => client.script("LOAD", script.source))
             .catch((error) => {
               this.emit(
                 "error",
