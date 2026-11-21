@@ -7,16 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Fixes for the critical findings of the November 2026 audit (R1, R6, R14, R19), each pinned by a real-Redis regression test.
+## [1.1.0] - 2026-11-21
+
+Fixes for the critical findings of the November 2026 audit (R1, R6, R14, R19), each pinned by a real-Redis regression test, plus a cheaper cleanup after contended acquire attempts and less per-call allocation in the consensus loop.
 
 ### Added
 
 - Real-Redis regression suite `tests/audit-2026-11-regression.test.ts` (DBs 8–11, prefix-scoped cleanup without `FLUSHDB`, skipped when Redis is unavailable). Fixed findings are plain tests; open findings are pinned as `it.fails` around the correct behaviour, and `AUDIT_SHOW_KNOWN_BUGS=1` runs them as plain tests.
 - `createRedisClient(db, options)` helper in `tests/real-redis-setup.ts`, honouring the `REDLOCK_TEST_REDIS_*` variables.
+- Known-bug test R15b: a failed acquire whose lost acknowledgement opens the circuit breaker leaves our token on that node until TTL, because the breaker also rejects the cleanup (same root cause as R15; pinned with `it.fails`).
+- Tests for consensus vote ordering, client attribution of out-of-order settlements, and circuit-breaker identity, options and event forwarding.
 
 ### Changed
 
 - An explicit `identifier: ''` (or `undefined`) passed to `acquire()` now gets a generated identifier instead of being written to Redis as-is.
+- Performance: after a failed quorum, the cleanup no longer sends the release script to nodes whose single-key acquire script answered `0` — that answer proves the key holds another owner's token and none of ours. Under contention this was most of the cleanup traffic: on 3 nodes with 16 contenders (retry 500 × 2 ± 2 ms) Redis round-trips per successful critical section fell from ~49 to ~31 (~29% fewer with 1 ms simulated latency) and full-source cleanup `EVAL`s from ~21.6 to 0. Client-side throughput did not improve: on loopback critical sections per second dropped ~6% with a lower median but higher p99 wait (failed attempts now retry sooner); with 1 ms latency it was unchanged. The gain is Redis load, not lock throughput. Nodes that acknowledged, errored or timed out — and every node of a multi-key lock — are still cleaned. `executeWithConsensus()` accepts the opt-in `skipClients` set for this.
+- Performance: `ConsensusManager` tags each node operation once and races the pending settlements directly, instead of rebuilding an array and one wrapper promise per remaining operation for every vote; `CircuitBreakerManager.getBreaker()` does a single map lookup. Vote order, early quorum and draining on failure are unchanged. With in-process fake clients this cuts toolkit CPU per acquire/release by 8–15% (~0.4–1.3 µs); against real Redis the difference is within benchmark noise.
 - The `using()` signal is backed by an expiry watchdog: it aborts with `LockExpiredError` as soon as the validity window closes without a confirmed extension — also when `autoExtendThreshold` is `0`, and when an extension succeeds only after the window has closed (the extension chain then stops). Releasing the lock inside the routine is not reported as a loss. `InternalRedlockLock.using()` aborts its `AbortController` the same way.
 
 ### Fixed
@@ -140,7 +146,8 @@ Stabilization release driven by a full distributed-locking code audit (internal 
 - Full TypeScript strict-mode support with complete type definitions.
 - Test suite: unit, integration, edge-case, stress, consensus-failure, data-integrity, and metrics tests.
 
-[Unreleased]: https://github.com/x51xxx/redlock-toolkit/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/x51xxx/redlock-toolkit/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/x51xxx/redlock-toolkit/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/x51xxx/redlock-toolkit/compare/v0.10.0...v1.0.0
 [0.10.0]: https://github.com/x51xxx/redlock-toolkit/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/x51xxx/redlock-toolkit/compare/v0.9.1...v0.9.2
