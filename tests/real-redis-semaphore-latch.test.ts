@@ -13,20 +13,16 @@ import {
   disconnectClients,
   createToolkit,
   sleep,
+  createRedisClients,
 } from './real-redis-setup';
 
 /**
  * Create Redis clients on DBs 4+ to avoid collision with real-redis.test.ts (DBs 0-2).
  */
 function createRedisClientsOnHighDBs(count: number): Redis[] {
-  return Array.from({ length: count }, (_, i) =>
-    new Redis({
-      host: 'localhost',
-      port: 6379,
-      db: 4 + i, // DBs 4, 5, 6 — separate from real-redis.test.ts
-      maxRetriesPerRequest: 3,
-    }),
-  );
+  // DBs 4, 5, 6 — separate from real-redis.test.ts. Same host/port as isRedisAvailable() (env-configurable),
+  // so the FLUSHDB below can never hit a different Redis than the one that was checked.
+  return createRedisClients(count, 4);
 }
 
 const available = await isRedisAvailable();
