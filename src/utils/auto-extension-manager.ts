@@ -35,7 +35,10 @@ export interface AutoExtensionSignal extends EventEmitter {
   removeEventListener(type: "abort", listener: () => void): void;
 }
 
-class AutoExtensionSignalImpl extends EventEmitter implements AutoExtensionSignal {
+class AutoExtensionSignalImpl
+  extends EventEmitter
+  implements AutoExtensionSignal
+{
   private _aborted = false;
   private _error?: Error;
 
@@ -53,7 +56,7 @@ class AutoExtensionSignalImpl extends EventEmitter implements AutoExtensionSigna
 
   abort(error?: Error): void {
     if (this._aborted) return;
-    
+
     this._aborted = true;
     this._error = error;
     this.emit("abort");
@@ -168,7 +171,8 @@ export class AutoExtensionManager {
   private scheduleNextExtension(): void {
     if (this._stopped) return;
 
-    const timeUntilExtension = this.timeToExpiration - this.config.autoExtendThreshold;
+    const timeUntilExtension =
+      this.timeToExpiration - this.config.autoExtendThreshold;
     const delay = Math.max(0, timeUntilExtension);
 
     this.extensionTimer = setTimeout(() => {
@@ -261,7 +265,12 @@ export class AutoExtensionManager {
       this.armExpiryWatchdog();
 
       // Schedule next extension if still valid and not stopped
-      if (!this._stopped && this.signal && !this.signal.aborted && this.config.isValid()) {
+      if (
+        !this._stopped &&
+        this.signal &&
+        !this.signal.aborted &&
+        this.config.isValid()
+      ) {
         this.scheduleNextExtension();
       }
     } catch (error) {

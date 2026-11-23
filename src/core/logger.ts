@@ -8,7 +8,7 @@ export enum LogLevel {
   WARN = 1,
   INFO = 2,
   DEBUG = 3,
-  TRACE = 4
+  TRACE = 4,
 }
 
 export interface LogContext {
@@ -93,15 +93,15 @@ export class LoggerFactory {
     if (logger === false) {
       return new SilentLogger();
     }
-    
+
     if (logger === true) {
       return new ConsoleLogger();
     }
-    
+
     if (logger) {
       return logger;
     }
-    
+
     // Default to silent logger for library
     return new SilentLogger();
   }

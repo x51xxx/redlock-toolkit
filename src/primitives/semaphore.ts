@@ -8,8 +8,13 @@ import { PermitExtensionError } from "../core/errors";
 import { AutoExtensionManager } from "../utils/auto-extension-manager";
 
 export interface SemaphorePermitManager {
-  extend: (permit: SemaphorePermit, ttl: number) => Promise<{ success: boolean; expiration: number }>;
-  release: (permit: SemaphorePermit) => Promise<{ success: boolean; remainingCount: number }>;
+  extend: (
+    permit: SemaphorePermit,
+    ttl: number,
+  ) => Promise<{ success: boolean; expiration: number }>;
+  release: (
+    permit: SemaphorePermit,
+  ) => Promise<{ success: boolean; remainingCount: number }>;
 }
 
 export interface RequiredSemaphoreInternalOptions {
@@ -127,7 +132,8 @@ export class SemaphorePermit {
       });
     }
 
-    const autoExtendThreshold = options?.autoExtendThreshold ?? this.options.autoExtendThreshold;
+    const autoExtendThreshold =
+      options?.autoExtendThreshold ?? this.options.autoExtendThreshold;
     const extensionTtl = options?.ttl ?? this.options.ttl;
 
     this.autoExtensionManager = new AutoExtensionManager({

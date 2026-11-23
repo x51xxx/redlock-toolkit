@@ -686,14 +686,28 @@ export const SCRIPT_HASHES = {
   optimisticUpdate: createHash("sha1")
     .update(OPTIMISTIC_UPDATE_SCRIPT)
     .digest("hex"),
-  semaphoreAcquire: createHash("sha1").update(SEMAPHORE_ACQUIRE_SCRIPT).digest("hex"),
-  semaphoreRelease: createHash("sha1").update(SEMAPHORE_RELEASE_SCRIPT).digest("hex"),
-  semaphoreExtend: createHash("sha1").update(SEMAPHORE_EXTEND_SCRIPT).digest("hex"),
-  semaphoreStatus: createHash("sha1").update(SEMAPHORE_STATUS_SCRIPT).digest("hex"),
-  semaphoreSlotAcquire: createHash("sha1").update(SEMAPHORE_SLOT_ACQUIRE_SCRIPT).digest("hex"),
-  semaphoreSlotStatus: createHash("sha1").update(SEMAPHORE_SLOT_STATUS_SCRIPT).digest("hex"),
+  semaphoreAcquire: createHash("sha1")
+    .update(SEMAPHORE_ACQUIRE_SCRIPT)
+    .digest("hex"),
+  semaphoreRelease: createHash("sha1")
+    .update(SEMAPHORE_RELEASE_SCRIPT)
+    .digest("hex"),
+  semaphoreExtend: createHash("sha1")
+    .update(SEMAPHORE_EXTEND_SCRIPT)
+    .digest("hex"),
+  semaphoreStatus: createHash("sha1")
+    .update(SEMAPHORE_STATUS_SCRIPT)
+    .digest("hex"),
+  semaphoreSlotAcquire: createHash("sha1")
+    .update(SEMAPHORE_SLOT_ACQUIRE_SCRIPT)
+    .digest("hex"),
+  semaphoreSlotStatus: createHash("sha1")
+    .update(SEMAPHORE_SLOT_STATUS_SCRIPT)
+    .digest("hex"),
   latchCreate: createHash("sha1").update(LATCH_CREATE_SCRIPT).digest("hex"),
-  latchCountDown: createHash("sha1").update(LATCH_COUNTDOWN_SCRIPT).digest("hex"),
+  latchCountDown: createHash("sha1")
+    .update(LATCH_COUNTDOWN_SCRIPT)
+    .digest("hex"),
   latchStatus: createHash("sha1").update(LATCH_STATUS_SCRIPT).digest("hex"),
 };
 

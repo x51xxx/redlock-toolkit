@@ -492,7 +492,11 @@ export class MetricsCollector extends EventEmitter {
     if (this.evictionTimer) return;
     this.evictionTimer = setInterval(() => this.evictExpiredLocks(), 10000);
     // Allow process to exit even if timer is running
-    if (this.evictionTimer && typeof this.evictionTimer === 'object' && 'unref' in this.evictionTimer) {
+    if (
+      this.evictionTimer &&
+      typeof this.evictionTimer === "object" &&
+      "unref" in this.evictionTimer
+    ) {
       this.evictionTimer.unref();
     }
   }

@@ -13,7 +13,11 @@ export abstract class RedlockToolkitError extends Error {
   public readonly timestamp: number;
   public readonly context?: Record<string, unknown>;
 
-  constructor(message: string, context?: Record<string, unknown>, options?: { cause?: unknown }) {
+  constructor(
+    message: string,
+    context?: Record<string, unknown>,
+    options?: { cause?: unknown },
+  ) {
     super(message, options);
     this.name = this.constructor.name;
     this.timestamp = Date.now();
@@ -117,7 +121,9 @@ export class ResourceLockedError extends ConsensusError {
     const resourceList = resources.join(", ");
     const holderInfo = currentHolder ? ` (held by: ${currentHolder})` : "";
     // Round-level errors keep the 1.1.0 ConsensusError wording as a suffix, for callers that match on it.
-    const quorumInfo = round ? ` (Failed to achieve quorum: ${round.stats.votesFor.size}/${round.stats.quorumSize} votes)` : "";
+    const quorumInfo = round
+      ? ` (Failed to achieve quorum: ${round.stats.votesFor.size}/${round.stats.quorumSize} votes)`
+      : "";
     const message = `Resources already locked: ${resourceList}${holderInfo}${quorumInfo}`;
     super(
       message,
@@ -140,7 +146,8 @@ export class ResourceLockedError extends ConsensusError {
 export function classifyAcquireRound(stats: LockStats): AcquireFailureKind {
   let busy = 0;
   for (const err of stats.votesAgainst.values()) {
-    if (err instanceof ResourceLockedError || err instanceof SemaphoreFullError) busy++;
+    if (err instanceof ResourceLockedError || err instanceof SemaphoreFullError)
+      busy++;
   }
   const errors = stats.votesAgainst.size - busy;
   const acquired = stats.votesFor.size;
@@ -152,10 +159,16 @@ export function classifyAcquireRound(stats: LockStats): AcquireFailureKind {
   // holder (1.1.0-era script, mocks, semaphores), means somebody really holds it.
   const holders = new Map<string, number>();
   for (const err of stats.votesAgainst.values()) {
-    if (!(err instanceof ResourceLockedError) || !err.holderFingerprint) return "busy";
-    holders.set(err.holderFingerprint, (holders.get(err.holderFingerprint) ?? 0) + 1);
+    if (!(err instanceof ResourceLockedError) || !err.holderFingerprint)
+      return "busy";
+    holders.set(
+      err.holderFingerprint,
+      (holders.get(err.holderFingerprint) ?? 0) + 1,
+    );
   }
-  return [...holders.values()].some((n) => n >= stats.quorumSize) ? "busy" : "split";
+  return [...holders.values()].some((n) => n >= stats.quorumSize)
+    ? "busy"
+    : "split";
 }
 
 /** Fingerprint of a lock token as reported by contended acquires (`ResourceLockedError.holderFingerprint`). */
@@ -168,7 +181,10 @@ export function dominantHolder(stats: LockStats): string | undefined {
   const holders = new Map<string, number>();
   for (const err of stats.votesAgainst.values()) {
     if (err instanceof ResourceLockedError && err.holderFingerprint) {
-      holders.set(err.holderFingerprint, (holders.get(err.holderFingerprint) ?? 0) + 1);
+      holders.set(
+        err.holderFingerprint,
+        (holders.get(err.holderFingerprint) ?? 0) + 1,
+      );
     }
   }
   let best: string | undefined;
@@ -182,7 +198,10 @@ export function dominantHolder(stats: LockStats): string | undefined {
 /** True when an acquisition failed because the resource is contended, with or without retries. */
 export function isResourceLocked(error: unknown): boolean {
   if (error instanceof ResourceLockedError) return true;
-  return error instanceof LockTimeoutError && error.cause instanceof ResourceLockedError;
+  return (
+    error instanceof LockTimeoutError &&
+    error.cause instanceof ResourceLockedError
+  );
 }
 
 /**
@@ -208,7 +227,8 @@ export class LockTimeoutError extends RedlockToolkitError {
     );
     this.timeoutMs = timeoutMs;
     this.attemptsCount = attemptsCount;
-    this.lastFailure = lastError instanceof ConsensusError ? lastError.kind : undefined;
+    this.lastFailure =
+      lastError instanceof ConsensusError ? lastError.kind : undefined;
   }
 }
 
@@ -560,7 +580,11 @@ export function isRetryableError(error: Error): boolean {
   }
 
   // Latch errors - not retryable
-  if (error instanceof LatchNotFoundError || error instanceof LatchExistsError || error instanceof LatchTimeoutError) {
+  if (
+    error instanceof LatchNotFoundError ||
+    error instanceof LatchExistsError ||
+    error instanceof LatchTimeoutError
+  ) {
     return false;
   }
 

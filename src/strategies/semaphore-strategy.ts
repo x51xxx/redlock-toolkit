@@ -2,7 +2,13 @@
  * SemaphoreStrategy - Implements distributed semaphore with consensus.
  */
 
-import { ILockToolkit, LockStats, RedisClient, SemaphoreOptions, SemaphoreStatus } from "../core/types";
+import {
+  ILockToolkit,
+  LockStats,
+  RedisClient,
+  SemaphoreOptions,
+  SemaphoreStatus,
+} from "../core/types";
 import {
   SemaphoreFullError,
   isRetryableError,
@@ -27,17 +33,29 @@ const DEFAULT_SEMAPHORE_OPTIONS = {
 export class SemaphoreStrategy {
   constructor(private readonly toolkit: ILockToolkit) {}
 
-  async acquire(resource: string, options: SemaphoreOptions): Promise<SemaphorePermit> {
+  async acquire(
+    resource: string,
+    options: SemaphoreOptions,
+  ): Promise<SemaphorePermit> {
     if (!options.maxPermits || options.maxPermits <= 0) {
-      throw new ConfigurationError("maxPermits", options.maxPermits, "Must be greater than 0");
+      throw new ConfigurationError(
+        "maxPermits",
+        options.maxPermits,
+        "Must be greater than 0",
+      );
     }
     if (options.ttl !== undefined && options.ttl <= 0) {
-      throw new ConfigurationError("ttl", options.ttl, "Must be greater than 0");
+      throw new ConfigurationError(
+        "ttl",
+        options.ttl,
+        "Must be greater than 0",
+      );
     }
 
     const opts = { ...DEFAULT_SEMAPHORE_OPTIONS, ...options };
     const identifier = opts.identifier || this.toolkit.generateIdentifier();
-    if (opts.mode === "slots") return this.acquireSlot(resource, opts, identifier);
+    if (opts.mode === "slots")
+      return this.acquireSlot(resource, opts, identifier);
     const key = this.toolkit.generateLockKey(`sem:${resource}`);
 
     const startTime = Date.now();
@@ -52,35 +70,56 @@ export class SemaphoreStrategy {
 
       let semaphoreFullResponse: number[] | null = null;
       try {
-        await this.toolkit.executeWithConsensus(async (client: RedisClient) => {
-          const response = await this.toolkit.executeScript(
-            client,
-            SCRIPTS.semaphoreAcquire,
-            [key],
-            [identifier, opts.ttl, opts.maxPermits],
-          ) as number[];
+        await this.toolkit.executeWithConsensus(
+          async (client: RedisClient) => {
+            const response = (await this.toolkit.executeScript(
+              client,
+              SCRIPTS.semaphoreAcquire,
+              [key],
+              [identifier, opts.ttl, opts.maxPermits],
+            )) as number[];
 
-          if (response[0] === 0) {
-            semaphoreFullResponse = response;
-          }
+            if (response[0] === 0) {
+              semaphoreFullResponse = response;
+            }
 
-          return response[0];
-        }, { keys: [key], identifier, script: SCRIPTS.semaphoreRelease, args: [identifier] });
+            return response[0];
+          },
+          {
+            keys: [key],
+            identifier,
+            script: SCRIPTS.semaphoreRelease,
+            args: [identifier],
+          },
+        );
 
         acquired = true;
         acquiredAt = Date.now();
       } catch (error) {
         if (semaphoreFullResponse) {
-          lastError = new SemaphoreFullError(resource, semaphoreFullResponse[1], semaphoreFullResponse[2]);
+          lastError = new SemaphoreFullError(
+            resource,
+            semaphoreFullResponse[1],
+            semaphoreFullResponse[2],
+          );
         } else {
           lastError = error as Error;
         }
         if (!isRetryableError(lastError)) break;
         if (attempts < maxAttempts) {
-          const delay = getRetryDelay(lastError, opts.retryDelay, opts.retryJitter);
+          const delay = getRetryDelay(
+            lastError,
+            opts.retryDelay,
+            opts.retryJitter,
+          );
           if (this.toolkit.pubSubWaiter) {
             const maxWait = opts.retryDelay + opts.retryJitter;
-            await this.toolkit.pubSubWaiter.waitForRelease("sem", resource, maxWait, delay);
+            await this.toolkit.pubSubWaiter.waitForRelease(
+              "sem",
+              resource,
+              maxWait,
+              delay,
+            );
           } else {
             await new Promise((resolve) => setTimeout(resolve, delay));
           }
@@ -119,18 +158,23 @@ export class SemaphoreStrategy {
     return permit;
   }
 
-  async extend(permit: SemaphorePermit, ttl: number): Promise<{ success: boolean; expiration: number }> {
+  async extend(
+    permit: SemaphorePermit,
+    ttl: number,
+  ): Promise<{ success: boolean; expiration: number }> {
     if (permit.slot !== undefined) return this.extendSlot(permit, ttl);
     const key = this.toolkit.generateLockKey(`sem:${permit.resource}`);
 
-    const result = await this.toolkit.executeWithConsensus(async (client: RedisClient) => {
-      return this.toolkit.executeScript(
-        client,
-        SCRIPTS.semaphoreExtend,
-        [key],
-        [permit.identifier, ttl],
-      );
-    });
+    const result = await this.toolkit.executeWithConsensus(
+      async (client: RedisClient) => {
+        return this.toolkit.executeScript(
+          client,
+          SCRIPTS.semaphoreExtend,
+          [key],
+          [permit.identifier, ttl],
+        );
+      },
+    );
 
     if (result.success) {
       return { success: true, expiration: Date.now() + ttl };
@@ -139,48 +183,58 @@ export class SemaphoreStrategy {
     return { success: false, expiration: permit.expiration };
   }
 
-  async release(permit: SemaphorePermit): Promise<{ success: boolean; remainingCount: number }> {
+  async release(
+    permit: SemaphorePermit,
+  ): Promise<{ success: boolean; remainingCount: number }> {
     if (permit.slot !== undefined) return this.releaseSlot(permit);
     const key = this.toolkit.generateLockKey(`sem:${permit.resource}`);
 
     let capturedRemaining = -1;
     let remainingCaptured = false;
 
-    const result = await this.toolkit.executeWithConsensus(async (client: RedisClient) => {
-      const response = await this.toolkit.executeScript(
-        client,
-        SCRIPTS.semaphoreRelease,
-        [key],
-        [permit.identifier],
-      ) as number[];
+    const result = await this.toolkit.executeWithConsensus(
+      async (client: RedisClient) => {
+        const response = (await this.toolkit.executeScript(
+          client,
+          SCRIPTS.semaphoreRelease,
+          [key],
+          [permit.identifier],
+        )) as number[];
 
-      if (!remainingCaptured) {
-        capturedRemaining = response[1] ?? -1;
-        remainingCaptured = true;
-      }
+        if (!remainingCaptured) {
+          capturedRemaining = response[1] ?? -1;
+          remainingCaptured = true;
+        }
 
-      return response;
-    }, undefined, {
-      evaluateResult: (res: unknown) => {
-        const arr = res as number[];
-        return Array.isArray(arr) && arr[0] >= 0;
+        return response;
       },
-    });
+      undefined,
+      {
+        evaluateResult: (res: unknown) => {
+          const arr = res as number[];
+          return Array.isArray(arr) && arr[0] >= 0;
+        },
+      },
+    );
 
     return { success: result.success, remainingCount: capturedRemaining };
   }
 
-  async getStatus(resource: string, maxPermits: number, mode: "counter" | "slots" = "counter"): Promise<SemaphoreStatus> {
+  async getStatus(
+    resource: string,
+    maxPermits: number,
+    mode: "counter" | "slots" = "counter",
+  ): Promise<SemaphoreStatus> {
     if (mode === "slots") return this.getSlotStatus(resource, maxPermits);
     const key = this.toolkit.generateLockKey(`sem:${resource}`);
 
     // Query first client for status (not consensus-critical)
-    const response = await this.toolkit.executeScript(
+    const response = (await this.toolkit.executeScript(
       this.toolkit.getClientForRead(),
       SCRIPTS.semaphoreStatus,
       [key],
       [maxPermits],
-    ) as (string | number)[];
+    )) as (string | number)[];
 
     const activePermits = Number(response[0]);
     const holders: SemaphoreStatus["holders"] = [];
@@ -208,10 +262,16 @@ export class SemaphoreStrategy {
     return this.toolkit.generateLockKey(`sem:${resource}:slot:${slot}`);
   }
 
-  private releaseSlotOn(client: RedisClient, key: string, identifier: string): void {
-    this.toolkit.executeScript(client, SCRIPTS.release, [key], [identifier]).catch(() => {
-      // best effort: the slot expires with its TTL
-    });
+  private releaseSlotOn(
+    client: RedisClient,
+    key: string,
+    identifier: string,
+  ): void {
+    this.toolkit
+      .executeScript(client, SCRIPTS.release, [key], [identifier])
+      .catch(() => {
+        // best effort: the slot expires with its TTL
+      });
   }
 
   /**
@@ -219,11 +279,19 @@ export class SemaphoreStrategy {
    * callers spread out); nodes in the same state therefore claim the same slot. Resolves as soon as one slot
    * holds a quorum; claims of other slots, including late ones, are released.
    */
-  private claimRound(resource: string, maxPermits: number, identifier: string, ttl: number) {
+  private claimRound(
+    resource: string,
+    maxPermits: number,
+    identifier: string,
+    ttl: number,
+  ) {
     const clients = this.toolkit.getClients();
     const quorum = Math.floor(clients.length / 2) + 1;
     const start = Math.floor(Math.random() * maxPermits);
-    const order = Array.from({ length: maxPermits }, (_, i) => (start + i) % maxPermits);
+    const order = Array.from(
+      { length: maxPermits },
+      (_, i) => (start + i) % maxPermits,
+    );
     const candidates = order.map((slot) => this.slotKey(resource, slot));
     const tally = new Map<number, RedisClient[]>();
     const claims = new Map<RedisClient, number>();
@@ -232,12 +300,24 @@ export class SemaphoreStrategy {
     const startTime = Date.now();
     let winner: number | undefined;
 
-    return new Promise<{ winner?: number; quorum: number; tally: Map<number, RedisClient[]>; claims: Map<RedisClient, number>; full: Set<RedisClient>; errors: Map<RedisClient, Error>; startTime: number }>((resolve) => {
+    return new Promise<{
+      winner?: number;
+      quorum: number;
+      tally: Map<number, RedisClient[]>;
+      claims: Map<RedisClient, number>;
+      full: Set<RedisClient>;
+      errors: Map<RedisClient, Error>;
+      startTime: number;
+    }>((resolve) => {
       let settled = 0;
-      const done = () => resolve({ winner, quorum, tally, claims, full, errors, startTime });
+      const done = () =>
+        resolve({ winner, quorum, tally, claims, full, errors, startTime });
       for (const client of clients) {
         this.toolkit
-          .executeScript(client, SCRIPTS.semaphoreSlotAcquire, candidates, [identifier, ttl])
+          .executeScript(client, SCRIPTS.semaphoreSlotAcquire, candidates, [
+            identifier,
+            ttl,
+          ])
           .then((res) => {
             const index = Number(res);
             if (!(index > 0)) {
@@ -247,7 +327,12 @@ export class SemaphoreStrategy {
             const slot = order[index - 1];
             claims.set(client, slot);
             if (winner !== undefined) {
-              if (slot !== winner) this.releaseSlotOn(client, this.slotKey(resource, slot), identifier);
+              if (slot !== winner)
+                this.releaseSlotOn(
+                  client,
+                  this.slotKey(resource, slot),
+                  identifier,
+                );
               return;
             }
             const voters = [...(tally.get(slot) ?? []), client];
@@ -281,48 +366,91 @@ export class SemaphoreStrategy {
 
     while (attempts < maxAttempts) {
       attempts++;
-      const round = await this.claimRound(resource, opts.maxPermits, identifier, opts.ttl);
+      const round = await this.claimRound(
+        resource,
+        opts.maxPermits,
+        identifier,
+        opts.ttl,
+      );
 
       if (round.winner !== undefined) {
         const slot = round.winner;
         for (const [client, claimed] of round.claims) {
-          if (claimed !== slot) this.releaseSlotOn(client, this.slotKey(resource, claimed), identifier);
+          if (claimed !== slot)
+            this.releaseSlotOn(
+              client,
+              this.slotKey(resource, claimed),
+              identifier,
+            );
         }
         const drift = Math.round(opts.driftFactor * opts.ttl) + 2;
         return new SemaphorePermit(
           resource,
           identifier,
           round.startTime + opts.ttl - drift,
-          { extend: async (p, ttl) => this.extend(p, ttl), release: async (p) => this.release(p) },
-          { ttl: opts.ttl, autoExtendThreshold: opts.autoExtendThreshold, slot },
+          {
+            extend: async (p, ttl) => this.extend(p, ttl),
+            release: async (p) => this.release(p),
+          },
+          {
+            ttl: opts.ttl,
+            autoExtendThreshold: opts.autoExtendThreshold,
+            slot,
+          },
         );
       }
 
       // Nodes in different states (one missed another permit) pick different slots. Reconcile: try to take the
       // slots claimed so far, most-voted first, on the nodes that picked something else.
-      const reconciled = await this.reconcileRound(resource, identifier, opts.ttl, round);
+      const reconciled = await this.reconcileRound(
+        resource,
+        identifier,
+        opts.ttl,
+        round,
+      );
       if (reconciled !== undefined) {
         for (const [client, claimed] of round.claims) {
-          if (claimed !== reconciled) this.releaseSlotOn(client, this.slotKey(resource, claimed), identifier);
+          if (claimed !== reconciled)
+            this.releaseSlotOn(
+              client,
+              this.slotKey(resource, claimed),
+              identifier,
+            );
         }
         const drift = Math.round(opts.driftFactor * opts.ttl) + 2;
         return new SemaphorePermit(
           resource,
           identifier,
           round.startTime + opts.ttl - drift,
-          { extend: async (p, ttl) => this.extend(p, ttl), release: async (p) => this.release(p) },
-          { ttl: opts.ttl, autoExtendThreshold: opts.autoExtendThreshold, slot: reconciled },
+          {
+            extend: async (p, ttl) => this.extend(p, ttl),
+            release: async (p) => this.release(p),
+          },
+          {
+            ttl: opts.ttl,
+            autoExtendThreshold: opts.autoExtendThreshold,
+            slot: reconciled,
+          },
         );
       }
 
       // No slot reached a quorum: drop every claim of this round, then classify.
-      for (const [client, claimed] of round.claims) this.releaseSlotOn(client, this.slotKey(resource, claimed), identifier);
-      const best = Math.max(0, ...[...round.tally.values()].map((v) => v.length));
+      for (const [client, claimed] of round.claims)
+        this.releaseSlotOn(client, this.slotKey(resource, claimed), identifier);
+      const best = Math.max(
+        0,
+        ...[...round.tally.values()].map((v) => v.length),
+      );
       const nodes: NodeOutcome[] = this.toolkit.getClients().map((client) => {
         const node = this.toolkit.getClientId(client);
-        if (round.claims.has(client)) return { node, outcome: "acquired" as const };
+        if (round.claims.has(client))
+          return { node, outcome: "acquired" as const };
         if (round.full.has(client)) return { node, outcome: "busy" as const };
-        return { node, outcome: "error" as const, error: round.errors.get(client) };
+        return {
+          node,
+          outcome: "error" as const,
+          error: round.errors.get(client),
+        };
       });
 
       if (round.errors.size > 0 && best + round.errors.size >= round.quorum) {
@@ -349,16 +477,37 @@ export class SemaphoreStrategy {
         await new Promise((r) => setTimeout(r, 5 + Math.random() * 20));
         continue;
       } else {
-        lastError = new SemaphoreFullError(resource, opts.maxPermits, opts.maxPermits, { mode: "slots", nodes });
+        lastError = new SemaphoreFullError(
+          resource,
+          opts.maxPermits,
+          opts.maxPermits,
+          { mode: "slots", nodes },
+        );
       }
 
       if (!isRetryableError(lastError) || attempts >= maxAttempts) break;
-      await new Promise((r) => setTimeout(r, getRetryDelay(lastError!, opts.retryDelay, opts.retryJitter)));
+      await new Promise((r) =>
+        setTimeout(
+          r,
+          getRetryDelay(lastError!, opts.retryDelay, opts.retryJitter),
+        ),
+      );
       this.toolkit.metrics.recordRetry(identifier, attempts);
     }
 
-    this.toolkit.metrics.recordAcquisitionFailed([resource], lastError ?? new Error("Unknown error"), attempts, Date.now() - startTime);
-    if (attempts > 1 && lastError) throw new LockTimeoutError(Date.now() - startTime, attempts, undefined, lastError);
+    this.toolkit.metrics.recordAcquisitionFailed(
+      [resource],
+      lastError ?? new Error("Unknown error"),
+      attempts,
+      Date.now() - startTime,
+    );
+    if (attempts > 1 && lastError)
+      throw new LockTimeoutError(
+        Date.now() - startTime,
+        attempts,
+        undefined,
+        lastError,
+      );
     throw lastError ?? new LockTimeoutError(Date.now() - startTime, attempts);
   }
 
@@ -371,22 +520,43 @@ export class SemaphoreStrategy {
     resource: string,
     identifier: string,
     ttl: number,
-    round: { quorum: number; tally: Map<number, RedisClient[]>; claims: Map<RedisClient, number>; errors: Map<RedisClient, Error> },
+    round: {
+      quorum: number;
+      tally: Map<number, RedisClient[]>;
+      claims: Map<RedisClient, number>;
+      errors: Map<RedisClient, Error>;
+    },
   ): Promise<number | undefined> {
     const clients = this.toolkit.getClients();
-    const bySupport = [...round.tally.entries()].sort((a, b) => b[1].length - a[1].length);
+    const bySupport = [...round.tally.entries()].sort(
+      (a, b) => b[1].length - a[1].length,
+    );
     for (const [slot, voters] of bySupport) {
       const key = this.slotKey(resource, slot);
-      const asked = clients.filter((c) => !voters.includes(c) && !round.errors.has(c));
+      const asked = clients.filter(
+        (c) => !voters.includes(c) && !round.errors.has(c),
+      );
       if (voters.length + asked.length < round.quorum) continue;
       const results = await Promise.allSettled(
-        asked.map((c) => this.toolkit.executeScript(c, SCRIPTS.semaphoreSlotAcquire, [key], [identifier, ttl])),
+        asked.map((c) =>
+          this.toolkit.executeScript(
+            c,
+            SCRIPTS.semaphoreSlotAcquire,
+            [key],
+            [identifier, ttl],
+          ),
+        ),
       );
-      const gained = asked.filter((_, i) => results[i].status === "fulfilled" && Number((results[i] as PromiseFulfilledResult<unknown>).value) > 0);
+      const gained = asked.filter(
+        (_, i) =>
+          results[i].status === "fulfilled" &&
+          Number((results[i] as PromiseFulfilledResult<unknown>).value) > 0,
+      );
       if (voters.length + gained.length >= round.quorum) {
         for (const c of gained) {
           const own = round.claims.get(c);
-          if (own !== undefined && own !== slot) this.releaseSlotOn(c, this.slotKey(resource, own), identifier);
+          if (own !== undefined && own !== slot)
+            this.releaseSlotOn(c, this.slotKey(resource, own), identifier);
           round.claims.set(c, slot);
         }
         return slot;
@@ -396,12 +566,21 @@ export class SemaphoreStrategy {
     return undefined;
   }
 
-  private async extendSlot(permit: SemaphorePermit, ttl: number): Promise<{ success: boolean; expiration: number }> {
+  private async extendSlot(
+    permit: SemaphorePermit,
+    ttl: number,
+  ): Promise<{ success: boolean; expiration: number }> {
     const key = this.slotKey(permit.resource, permit.slot!);
     const startedAt = Date.now();
     try {
       await this.toolkit.executeWithConsensus(
-        (client: RedisClient) => this.toolkit.executeScript(client, SCRIPTS.extend, [key], [permit.identifier, ttl]),
+        (client: RedisClient) =>
+          this.toolkit.executeScript(
+            client,
+            SCRIPTS.extend,
+            [key],
+            [permit.identifier, ttl],
+          ),
         undefined,
         { evaluateResult: (res: unknown) => Number(res) >= 1 },
       );
@@ -412,11 +591,19 @@ export class SemaphoreStrategy {
     }
   }
 
-  private async releaseSlot(permit: SemaphorePermit): Promise<{ success: boolean; remainingCount: number }> {
+  private async releaseSlot(
+    permit: SemaphorePermit,
+  ): Promise<{ success: boolean; remainingCount: number }> {
     const key = this.slotKey(permit.resource, permit.slot!);
     try {
       await this.toolkit.executeWithConsensus(
-        (client: RedisClient) => this.toolkit.executeScript(client, SCRIPTS.release, [key], [permit.identifier]),
+        (client: RedisClient) =>
+          this.toolkit.executeScript(
+            client,
+            SCRIPTS.release,
+            [key],
+            [permit.identifier],
+          ),
         undefined,
         { evaluateResult: (res: unknown) => Number(res) >= 1 },
       );
@@ -427,12 +614,25 @@ export class SemaphoreStrategy {
   }
 
   /** A slot counts as held when the same holder owns it on a quorum of nodes (reads every node). */
-  private async getSlotStatus(resource: string, maxPermits: number): Promise<SemaphoreStatus> {
+  private async getSlotStatus(
+    resource: string,
+    maxPermits: number,
+  ): Promise<SemaphoreStatus> {
     const clients = this.toolkit.getClients();
     const quorum = Math.floor(clients.length / 2) + 1;
-    const keys = Array.from({ length: maxPermits }, (_, i) => this.slotKey(resource, i));
+    const keys = Array.from({ length: maxPermits }, (_, i) =>
+      this.slotKey(resource, i),
+    );
     const replies = await Promise.allSettled(
-      clients.map((c) => this.toolkit.executeScript(c, SCRIPTS.semaphoreSlotStatus, keys, []) as Promise<(string | number)[]>),
+      clients.map(
+        (c) =>
+          this.toolkit.executeScript(
+            c,
+            SCRIPTS.semaphoreSlotStatus,
+            keys,
+            [],
+          ) as Promise<(string | number)[]>,
+      ),
     );
     const seen = new Map<string, { votes: number; pttl: number }>();
     for (const reply of replies) {
@@ -442,13 +642,19 @@ export class SemaphoreStrategy {
         const id = `${flat[i]}|${flat[i + 1]}`;
         const prev = seen.get(id);
         const pttl = Number(flat[i + 2]);
-        seen.set(id, { votes: (prev?.votes ?? 0) + 1, pttl: Math.min(prev?.pttl ?? pttl, pttl) });
+        seen.set(id, {
+          votes: (prev?.votes ?? 0) + 1,
+          pttl: Math.min(prev?.pttl ?? pttl, pttl),
+        });
       }
     }
     const now = Date.now();
     const holders = [...seen.entries()]
       .filter(([, v]) => v.votes >= quorum)
-      .map(([id, v]) => ({ identifier: id.slice(id.indexOf("|") + 1), expiresAt: now + v.pttl }));
+      .map(([id, v]) => ({
+        identifier: id.slice(id.indexOf("|") + 1),
+        expiresAt: now + v.pttl,
+      }));
     return { resource, activePermits: holders.length, maxPermits, holders };
   }
 }

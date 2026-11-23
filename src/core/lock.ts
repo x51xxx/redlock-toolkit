@@ -17,7 +17,6 @@ import {
 } from "./errors";
 import { AutoExtensionManager } from "../utils/auto-extension-manager";
 
-
 /**
  * Represents an acquired distributed lock
  */

@@ -3,7 +3,11 @@
  */
 
 import { RedisClient, LockStats } from "../core/types";
-import { ConsensusError, ConfigurationError, isRetryableError } from "../core/errors";
+import {
+  ConsensusError,
+  ConfigurationError,
+  isRetryableError,
+} from "../core/errors";
 import { Logger } from "../core/logger";
 
 // This interface defines the structure tests are expecting.
@@ -20,18 +24,27 @@ export class ConsensusManager {
   async execute<T>(
     clients: RedisClient[],
     operation: (client: RedisClient) => Promise<T>,
-    options?: { evaluateResult?: (result: unknown) => boolean, successPolicy?: 'quorum' | 'any' }
+    options?: {
+      evaluateResult?: (result: unknown) => boolean;
+      successPolicy?: "quorum" | "any";
+    },
   ): Promise<ConsensusResult> {
     if (!clients || clients.length === 0) {
-      throw new ConfigurationError('clients', clients, 'Must provide at least one Redis client');
+      throw new ConfigurationError(
+        "clients",
+        clients,
+        "Must provide at least one Redis client",
+      );
     }
 
     const startTime = Date.now();
     const quorumSize = Math.floor(clients.length / 2) + 1;
 
-    const evaluate = options?.evaluateResult ?? ((result: unknown) => {
-      return typeof result === 'number' && result > 0;
-    });
+    const evaluate =
+      options?.evaluateResult ??
+      ((result: unknown) => {
+        return typeof result === "number" && result > 0;
+      });
 
     type Outcome = { client: RedisClient; result?: T; error?: Error };
     // Tag each operation once, rather than rebuilding tagged promise wrappers
@@ -55,7 +68,10 @@ export class ConsensusManager {
         if (evaluate(outcome.result)) {
           votesFor.add(outcome.client);
         } else {
-          const reason = typeof outcome.result === 'number' ? `Operation returned ${outcome.result}` : `Invalid response: ${outcome.result}`;
+          const reason =
+            typeof outcome.result === "number"
+              ? `Operation returned ${outcome.result}`
+              : `Invalid response: ${outcome.result}`;
           votesAgainst.set(outcome.client, new Error(reason));
         }
       }
@@ -74,9 +90,10 @@ export class ConsensusManager {
       if (votesFor.size + pending.size < quorumSize) break;
     }
 
-    const failed = options?.successPolicy === 'any'
-      ? votesFor.size === 0
-      : votesFor.size < quorumSize;
+    const failed =
+      options?.successPolicy === "any"
+        ? votesFor.size === 0
+        : votesFor.size < quorumSize;
 
     if (failed) {
       // On failure every in-flight operation must settle before we report
@@ -105,7 +122,7 @@ export class ConsensusManager {
       startTime,
       duration: Date.now() - startTime,
     };
-    
+
     this.logger.debug("Consensus operation completed", {
       totalClients: stats.totalClients,
       quorumSize: stats.quorumSize,
@@ -114,10 +131,17 @@ export class ConsensusManager {
       duration: stats.duration,
     });
 
-    const succeeded = (options?.successPolicy === 'any' ? votesFor.size > 0 : votesFor.size >= quorumSize);
+    const succeeded =
+      options?.successPolicy === "any"
+        ? votesFor.size > 0
+        : votesFor.size >= quorumSize;
 
     if (!succeeded) {
-      const allNonRetryable = votesFor.size === 0 && Array.from(votesAgainst.values()).every(err => !isRetryableError(err));
+      const allNonRetryable =
+        votesFor.size === 0 &&
+        Array.from(votesAgainst.values()).every(
+          (err) => !isRetryableError(err),
+        );
       if (allNonRetryable && votesAgainst.size > 0) {
         throw Array.from(votesAgainst.values())[0];
       }

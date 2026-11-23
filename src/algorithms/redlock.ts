@@ -138,10 +138,10 @@ export class InternalRedlockLock {
   ): Promise<T> {
     const controller = new AbortController();
     this.abortController = controller;
-    
+
     const extensionTtl = options.extensionTtl || this.ttl;
     const logger = this.redlock.logger;
-    
+
     // Create auto-extension manager
     this.autoExtensionManager = new AutoExtensionManager({
       ttl: extensionTtl,
@@ -160,17 +160,17 @@ export class InternalRedlockLock {
         controller.abort(error);
       },
     });
-    
+
     // Start auto-extension
     const extensionSignal = this.autoExtensionManager.start();
-    
+
     // Link extension signal to abort controller
-    extensionSignal.on('abort', () => {
+    extensionSignal.on("abort", () => {
       if (extensionSignal.error) {
         controller.abort(extensionSignal.error);
       }
     });
-    
+
     try {
       return await routine(controller.signal);
     } finally {
@@ -179,7 +179,6 @@ export class InternalRedlockLock {
       controller.abort();
     }
   }
-
 }
 
 /**
@@ -192,7 +191,11 @@ export class InternalRedlock extends EventEmitter {
   public readonly logger: Logger;
   private scriptsLoaded = false;
 
-  constructor(clients: RedisClient[], options: Partial<RedlockOptions> = {}, logger?: Logger) {
+  constructor(
+    clients: RedisClient[],
+    options: Partial<RedlockOptions> = {},
+    logger?: Logger,
+  ) {
     super();
 
     if (!clients || clients.length === 0) {
@@ -248,7 +251,10 @@ export class InternalRedlock extends EventEmitter {
   /**
    * Extend an existing lock
    */
-  async extend(lock: InternalRedlockLock, ttl: number): Promise<InternalRedlockLock> {
+  async extend(
+    lock: InternalRedlockLock,
+    ttl: number,
+  ): Promise<InternalRedlockLock> {
     const startTime = Date.now();
     const drift = Math.round(this.options.driftFactor * ttl) + 2;
 

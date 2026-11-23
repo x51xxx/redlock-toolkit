@@ -10,7 +10,12 @@ import {
   CountDownResult,
   CountDownLatchStatus,
 } from "../core/types";
-import { LatchNotFoundError, LatchExistsError, LatchTimeoutError, ConfigurationError } from "../core/errors";
+import {
+  LatchNotFoundError,
+  LatchExistsError,
+  LatchTimeoutError,
+  ConfigurationError,
+} from "../core/errors";
 import { SCRIPTS } from "../utils/scripts";
 import { CountDownLatch } from "../primitives/countdown-latch";
 import { PubSubManager } from "../pubsub/pubsub-manager";
@@ -28,12 +33,23 @@ export class CountDownLatchStrategy {
     private readonly keyPrefix: string,
   ) {}
 
-  async create(name: string, options: CountDownLatchOptions): Promise<CountDownLatch> {
+  async create(
+    name: string,
+    options: CountDownLatchOptions,
+  ): Promise<CountDownLatch> {
     if (!options.count || options.count <= 0) {
-      throw new ConfigurationError("count", options.count, "Must be greater than 0");
+      throw new ConfigurationError(
+        "count",
+        options.count,
+        "Must be greater than 0",
+      );
     }
     if (options.ttl !== undefined && options.ttl <= 0) {
-      throw new ConfigurationError("ttl", options.ttl, "Must be greater than 0");
+      throw new ConfigurationError(
+        "ttl",
+        options.ttl,
+        "Must be greater than 0",
+      );
     }
 
     const opts = { ...DEFAULT_LATCH_OPTIONS, ...options };
@@ -42,19 +58,23 @@ export class CountDownLatchStrategy {
 
     let createdOnAny = false;
 
-    await this.toolkit.executeWithConsensus(async (client: RedisClient) => {
-      const res = await this.toolkit.executeScript(
-        client,
-        SCRIPTS.latchCreate,
-        [countKey, targetKey],
-        [opts.count, opts.ttl],
-      );
-      if (res === 1) createdOnAny = true;
-      return res;
-    }, undefined, {
-      successPolicy: "quorum" as const,
-      evaluateResult: (res: unknown) => typeof res === "number" && res >= 0,
-    });
+    await this.toolkit.executeWithConsensus(
+      async (client: RedisClient) => {
+        const res = await this.toolkit.executeScript(
+          client,
+          SCRIPTS.latchCreate,
+          [countKey, targetKey],
+          [opts.count, opts.ttl],
+        );
+        if (res === 1) createdOnAny = true;
+        return res;
+      },
+      undefined,
+      {
+        successPolicy: "quorum" as const,
+        evaluateResult: (res: unknown) => typeof res === "number" && res >= 0,
+      },
+    );
 
     if (!createdOnAny) {
       throw new LatchExistsError(name);
@@ -68,44 +88,57 @@ export class CountDownLatchStrategy {
         getStatus: (name) => this.getStatus(name),
         await: (latch, timeoutMs) => this.awaitLatch(latch, timeoutMs),
       },
-      { ttl: opts.ttl, awaitTimeout: opts.awaitTimeout, pollInterval: opts.pollInterval },
+      {
+        ttl: opts.ttl,
+        awaitTimeout: opts.awaitTimeout,
+        pollInterval: opts.pollInterval,
+      },
     );
   }
 
-  async countDown(latch: CountDownLatch, eventId?: string): Promise<CountDownResult> {
+  async countDown(
+    latch: CountDownLatch,
+    eventId?: string,
+  ): Promise<CountDownResult> {
     const id = eventId ?? randomBytes(8).toString("hex");
     const countKey = this.toolkit.generateLockKey(`latch:${latch.name}`);
-    const eventsKey = this.toolkit.generateLockKey(`latch:${latch.name}:events`);
+    const eventsKey = this.toolkit.generateLockKey(
+      `latch:${latch.name}:events`,
+    );
     const channel = `${this.keyPrefix}:notify:latch:${latch.name}`;
 
     let responseData: number[] = [-1, 0, 0];
     let responseDataCaptured = false;
 
-    await this.toolkit.executeWithConsensus(async (client: RedisClient) => {
-      const response = await this.toolkit.executeScript(
-        client,
-        SCRIPTS.latchCountDown,
-        [countKey, eventsKey],
-        [id, channel],
-      ) as number[];
+    await this.toolkit.executeWithConsensus(
+      async (client: RedisClient) => {
+        const response = (await this.toolkit.executeScript(
+          client,
+          SCRIPTS.latchCountDown,
+          [countKey, eventsKey],
+          [id, channel],
+        )) as number[];
 
-      if (!responseDataCaptured) {
-        responseData = response;
-        responseDataCaptured = true;
-      }
+        if (!responseDataCaptured) {
+          responseData = response;
+          responseDataCaptured = true;
+        }
 
-      if (response[0] === -1 && response[2] === 0) {
-        throw new LatchNotFoundError(latch.name);
-      }
+        if (response[0] === -1 && response[2] === 0) {
+          throw new LatchNotFoundError(latch.name);
+        }
 
-      return response[2]; // status code
-    }, undefined, {
-      // Must be quorum, like every other latch operation: with "any" a single
-      // node could advance the latch while the majority did not, leaving the
-      // distributed count permanently inconsistent across nodes.
-      successPolicy: "quorum" as const,
-      evaluateResult: (res: unknown) => typeof res === "number" && res !== 0,
-    });
+        return response[2]; // status code
+      },
+      undefined,
+      {
+        // Must be quorum, like every other latch operation: with "any" a single
+        // node could advance the latch while the majority did not, leaving the
+        // distributed count permanently inconsistent across nodes.
+        successPolicy: "quorum" as const,
+        evaluateResult: (res: unknown) => typeof res === "number" && res !== 0,
+      },
+    );
 
     const status = responseData[2];
     return {
@@ -119,12 +152,12 @@ export class CountDownLatchStrategy {
     const countKey = this.toolkit.generateLockKey(`latch:${name}`);
     const targetKey = this.toolkit.generateLockKey(`latch:${name}:target`);
 
-    const response = await this.toolkit.executeScript(
+    const response = (await this.toolkit.executeScript(
       this.toolkit.getClientForRead(),
       SCRIPTS.latchStatus,
       [countKey, targetKey],
       [],
-    ) as number[];
+    )) as number[];
 
     if (response[0] === -1) {
       return {
@@ -144,7 +177,10 @@ export class CountDownLatchStrategy {
     };
   }
 
-  async awaitLatch(latch: CountDownLatch, timeoutMs?: number): Promise<boolean> {
+  async awaitLatch(
+    latch: CountDownLatch,
+    timeoutMs?: number,
+  ): Promise<boolean> {
     const timeout = timeoutMs ?? DEFAULT_LATCH_OPTIONS.awaitTimeout;
     const deadline = Date.now() + timeout;
 
@@ -158,10 +194,17 @@ export class CountDownLatchStrategy {
       const channel = `${this.keyPrefix}:notify:latch:${latch.name}`;
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
-        throw new LatchTimeoutError(latch.name, initial.remainingCount, timeout);
+        throw new LatchTimeoutError(
+          latch.name,
+          initial.remainingCount,
+          timeout,
+        );
       }
 
-      const message = await this.pubSubManager.waitForMessage(channel, remaining);
+      const message = await this.pubSubManager.waitForMessage(
+        channel,
+        remaining,
+      );
       if (message !== null) {
         // Verify the latch is actually complete (don't trust arbitrary pub/sub messages)
         const verified = await this.getStatus(latch.name);
@@ -177,7 +220,8 @@ export class CountDownLatchStrategy {
     }
 
     // Polling mode
-    const pollInterval = latch.pollInterval ?? DEFAULT_LATCH_OPTIONS.pollInterval;
+    const pollInterval =
+      latch.pollInterval ?? DEFAULT_LATCH_OPTIONS.pollInterval;
     while (Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, pollInterval));
       const status = await this.getStatus(latch.name);
@@ -188,6 +232,10 @@ export class CountDownLatchStrategy {
     const finalStatus = await this.getStatus(latch.name);
     if (finalStatus.completed) return true;
 
-    throw new LatchTimeoutError(latch.name, finalStatus.remainingCount, timeout);
+    throw new LatchTimeoutError(
+      latch.name,
+      finalStatus.remainingCount,
+      timeout,
+    );
   }
 }

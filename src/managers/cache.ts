@@ -16,7 +16,7 @@ export class CacheManager {
     this.cacheOptions = {
       ttl: 300000, // 5 minutes default
       maxSize: 10000,
-      strategy: 'lru',
+      strategy: "lru",
       negativeCaching: false,
       ...options,
     };
@@ -36,7 +36,7 @@ export class CacheManager {
   set(identifier: string, resources: string[], ttl: number): void {
     if (!this.cacheEnabled) return;
 
-    const cacheKey = resources.join(':');
+    const cacheKey = resources.join(":");
     const expiration = Date.now() + ttl;
 
     // Implement LRU eviction if cache is full
@@ -48,7 +48,7 @@ export class CacheManager {
       identifier,
       expiration,
       cachedAt: Date.now(),
-      status: 'acquired',
+      status: "acquired",
     });
   }
 
@@ -58,7 +58,7 @@ export class CacheManager {
   get(resources: string[]): CachedLockInfo | null {
     if (!this.cacheEnabled) return null;
 
-    const cacheKey = resources.join(':');
+    const cacheKey = resources.join(":");
     const cached = this.lockCache.get(cacheKey);
 
     if (!cached) return null;
@@ -79,14 +79,14 @@ export class CacheManager {
    */
   invalidate(resources: string[]): void {
     if (!this.cacheEnabled) return;
-    this.lockCache.delete(resources.join(':'));
+    this.lockCache.delete(resources.join(":"));
   }
 
   /**
    * Evict cache entries based on strategy
    */
   private evict(): void {
-    if (this.cacheOptions.strategy === 'lru') {
+    if (this.cacheOptions.strategy === "lru") {
       // Simple LRU: remove oldest entries
       const entries = Array.from(this.lockCache.entries());
       entries.sort((a, b) => a[1].cachedAt - b[1].cachedAt);

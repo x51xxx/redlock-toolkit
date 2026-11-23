@@ -34,8 +34,12 @@ export class PubSubManager extends EventEmitter {
   private subscriber: RedisClient | null = null;
   private initialized = false;
   private initPromise: Promise<void> | null = null;
-  private readonly channelListeners = new Map<string, Set<(message: string) => void>>();
-  private messageHandler: ((channel: string, message: string) => void) | null = null;
+  private readonly channelListeners = new Map<
+    string,
+    Set<(message: string) => void>
+  >();
+  private messageHandler: ((channel: string, message: string) => void) | null =
+    null;
   private ownsSubscriber = false;
 
   constructor(private readonly config: PubSubManagerConfig) {
@@ -61,7 +65,10 @@ export class PubSubManager extends EventEmitter {
       this.subscriber = this.config.subscriberClients[0];
       this.ownsSubscriber = false;
     } else {
-      const firstClient = this.config.clients[0] as unknown as Record<string, unknown>;
+      const firstClient = this.config.clients[0] as unknown as Record<
+        string,
+        unknown
+      >;
       if (typeof firstClient.duplicate === "function") {
         this.subscriber = (firstClient.duplicate as () => RedisClient)();
         this.ownsSubscriber = true;
@@ -93,7 +100,10 @@ export class PubSubManager extends EventEmitter {
   }
 
   /** Subscribe to a channel with a callback */
-  async subscribe(channel: string, listener: (message: string) => void): Promise<void> {
+  async subscribe(
+    channel: string,
+    listener: (message: string) => void,
+  ): Promise<void> {
     await this.ensureInitialized();
 
     let listeners = this.channelListeners.get(channel);
@@ -102,7 +112,9 @@ export class PubSubManager extends EventEmitter {
       this.channelListeners.set(channel, listeners);
       // First listener for this channel — subscribe on Redis
       try {
-        await (this.subscriber as unknown as PubSubCapableClient).subscribe(channel);
+        await (this.subscriber as unknown as PubSubCapableClient).subscribe(
+          channel,
+        );
       } catch (err) {
         this.channelListeners.delete(channel);
         throw err;
@@ -112,7 +124,10 @@ export class PubSubManager extends EventEmitter {
   }
 
   /** Unsubscribe a listener from a channel */
-  async unsubscribe(channel: string, listener?: (message: string) => void): Promise<void> {
+  async unsubscribe(
+    channel: string,
+    listener?: (message: string) => void,
+  ): Promise<void> {
     const listeners = this.channelListeners.get(channel);
     if (!listeners) return;
 
@@ -121,18 +136,28 @@ export class PubSubManager extends EventEmitter {
       if (listeners.size === 0) {
         this.channelListeners.delete(channel);
         if (this.subscriber) {
-          await (this.subscriber as unknown as PubSubCapableClient).unsubscribe(channel).catch((err) => {
-            this.config.logger.warn("Failed to unsubscribe from channel", { channel, error: String(err) });
-          });
+          await (this.subscriber as unknown as PubSubCapableClient)
+            .unsubscribe(channel)
+            .catch((err) => {
+              this.config.logger.warn("Failed to unsubscribe from channel", {
+                channel,
+                error: String(err),
+              });
+            });
         }
       }
     } else {
       // Remove all listeners for this channel
       this.channelListeners.delete(channel);
       if (this.subscriber) {
-        await (this.subscriber as unknown as PubSubCapableClient).unsubscribe(channel).catch((err) => {
-          this.config.logger.warn("Failed to unsubscribe from channel", { channel, error: String(err) });
-        });
+        await (this.subscriber as unknown as PubSubCapableClient)
+          .unsubscribe(channel)
+          .catch((err) => {
+            this.config.logger.warn("Failed to unsubscribe from channel", {
+              channel,
+              error: String(err),
+            });
+          });
       }
     }
   }
@@ -144,7 +169,10 @@ export class PubSubManager extends EventEmitter {
   }
 
   /** Wait for a message on a channel with timeout */
-  async waitForMessage(channel: string, timeoutMs: number): Promise<string | null> {
+  async waitForMessage(
+    channel: string,
+    timeoutMs: number,
+  ): Promise<string | null> {
     await this.ensureInitialized();
 
     return new Promise<string | null>((resolve) => {
@@ -170,9 +198,14 @@ export class PubSubManager extends EventEmitter {
         }
         // Best-effort Redis unsubscribe (fire-and-forget)
         if (this.subscriber) {
-          (this.subscriber as unknown as PubSubCapableClient).unsubscribe(channel).catch((err) => {
-            this.config.logger.warn("Failed to unsubscribe", { channel, error: String(err) });
-          });
+          (this.subscriber as unknown as PubSubCapableClient)
+            .unsubscribe(channel)
+            .catch((err) => {
+              this.config.logger.warn("Failed to unsubscribe", {
+                channel,
+                error: String(err),
+              });
+            });
         }
       };
 
@@ -199,15 +232,23 @@ export class PubSubManager extends EventEmitter {
   }
 
   /** Synchronous subscribe (after ensureInitialized) — adds listener and triggers Redis SUBSCRIBE */
-  private subscribeSync(channel: string, listener: (message: string) => void): void {
+  private subscribeSync(
+    channel: string,
+    listener: (message: string) => void,
+  ): void {
     let listeners = this.channelListeners.get(channel);
     if (!listeners) {
       listeners = new Set();
       this.channelListeners.set(channel, listeners);
-      (this.subscriber as unknown as PubSubCapableClient).subscribe(channel).catch((err) => {
-        this.channelListeners.delete(channel);
-        this.config.logger.warn("subscribeSync failed, cleaned stale channel", { channel, error: String(err) });
-      });
+      (this.subscriber as unknown as PubSubCapableClient)
+        .subscribe(channel)
+        .catch((err) => {
+          this.channelListeners.delete(channel);
+          this.config.logger.warn(
+            "subscribeSync failed, cleaned stale channel",
+            { channel, error: String(err) },
+          );
+        });
     }
     listeners.add(listener);
   }
@@ -223,15 +264,23 @@ export class PubSubManager extends EventEmitter {
 
     // Unsubscribe from all channels
     for (const channel of this.channelListeners.keys()) {
-      await (this.subscriber as unknown as PubSubCapableClient).unsubscribe(channel).catch((err) => {
-        this.config.logger.warn("Failed to unsubscribe during shutdown", { channel, error: String(err) });
-      });
+      await (this.subscriber as unknown as PubSubCapableClient)
+        .unsubscribe(channel)
+        .catch((err) => {
+          this.config.logger.warn("Failed to unsubscribe during shutdown", {
+            channel,
+            error: String(err),
+          });
+        });
     }
     this.channelListeners.clear();
 
     // Remove message handler
     if (this.messageHandler) {
-      (this.subscriber as EventEmitter).removeListener("message", this.messageHandler);
+      (this.subscriber as EventEmitter).removeListener(
+        "message",
+        this.messageHandler,
+      );
       this.messageHandler = null;
     }
 
@@ -244,7 +293,10 @@ export class PubSubManager extends EventEmitter {
       try {
         await (this.subscriber as unknown as PubSubCapableClient).disconnect();
       } catch (err) {
-        this.config.logger.warn("Failed to disconnect subscriber during shutdown", { error: String(err) });
+        this.config.logger.warn(
+          "Failed to disconnect subscriber during shutdown",
+          { error: String(err) },
+        );
       }
     }
 

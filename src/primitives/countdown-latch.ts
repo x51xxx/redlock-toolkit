@@ -6,7 +6,10 @@
 import { CountDownResult, CountDownLatchStatus } from "../core/types";
 
 export interface CountDownLatchManager {
-  countDown: (latch: CountDownLatch, eventId?: string) => Promise<CountDownResult>;
+  countDown: (
+    latch: CountDownLatch,
+    eventId?: string,
+  ) => Promise<CountDownResult>;
   getStatus: (name: string) => Promise<CountDownLatchStatus>;
   await: (latch: CountDownLatch, timeoutMs?: number) => Promise<boolean>;
 }
@@ -16,7 +19,11 @@ export class CountDownLatch {
     public readonly name: string,
     public readonly targetCount: number,
     private readonly latchManager: CountDownLatchManager,
-    private readonly options: { ttl: number; awaitTimeout: number; pollInterval: number },
+    private readonly options: {
+      ttl: number;
+      awaitTimeout: number;
+      pollInterval: number;
+    },
   ) {}
 
   /** Get the configured poll interval */
@@ -31,7 +38,10 @@ export class CountDownLatch {
 
   /** Wait until count reaches 0 or timeout. Returns true if completed. */
   async await(timeoutMs?: number): Promise<boolean> {
-    return this.latchManager.await(this, timeoutMs ?? this.options.awaitTimeout);
+    return this.latchManager.await(
+      this,
+      timeoutMs ?? this.options.awaitTimeout,
+    );
   }
 
   /** Get current status */

@@ -294,8 +294,18 @@ export interface ILockToolkit {
   readonly activeLocks: Map<string, import("./lock").Lock>;
   /** Metrics collector */
   readonly metrics: {
-    recordLockAcquired(identifier: string, resources: string[], latencyMs: number, ttl?: number): void;
-    recordAcquisitionFailed(resources: string[], error: Error, attempts: number, durationMs: number): void;
+    recordLockAcquired(
+      identifier: string,
+      resources: string[],
+      latencyMs: number,
+      ttl?: number,
+    ): void;
+    recordAcquisitionFailed(
+      resources: string[],
+      error: Error,
+      attempts: number,
+      durationMs: number,
+    ): void;
     recordRetry(identifier: string, attempt: number): void;
   };
   /** Cache manager */
@@ -307,7 +317,12 @@ export interface ILockToolkit {
   /** Generate unique lock identifier */
   generateIdentifier(): string;
   /** Execute Lua script on a single client */
-  executeScript(client: RedisClient, script: import("../utils/scripts").LuaScript, keys: string[], args: (string | number)[]): Promise<unknown>;
+  executeScript(
+    client: RedisClient,
+    script: import("../utils/scripts").LuaScript,
+    keys: string[],
+    args: (string | number)[],
+  ): Promise<unknown>;
   /** Execute operation across all clients with consensus */
   executeWithConsensus<T>(
     operation: (client: RedisClient) => Promise<T>,
@@ -319,20 +334,40 @@ export interface ILockToolkit {
       /** Clients proven to hold none of our tokens; the cleanup skips them. */
       skipClients?: ReadonlySet<RedisClient>;
     },
-    options?: { evaluateResult?: (result: unknown) => boolean; successPolicy?: 'quorum' | 'any' },
+    options?: {
+      evaluateResult?: (result: unknown) => boolean;
+      successPolicy?: "quorum" | "any";
+    },
   ): Promise<LockExecutionResult>;
   /** Extend a lock */
-  extendLock(lock: import("./lock").Lock, ttl: number, options?: Partial<LockOptions>): Promise<LockExtensionResult>;
+  extendLock(
+    lock: import("./lock").Lock,
+    ttl: number,
+    options?: Partial<LockOptions>,
+  ): Promise<LockExtensionResult>;
   /** Release a lock internally */
-  releaseLockInternal(lock: import("./lock").Lock, options?: Partial<LockOptions>): Promise<LockReleaseResult>;
+  releaseLockInternal(
+    lock: import("./lock").Lock,
+    options?: Partial<LockOptions>,
+  ): Promise<LockReleaseResult>;
   /** Emit an event */
   emit(event: string, ...args: unknown[]): boolean;
   /** Acquire a lock (pessimistic) */
-  acquire(resources: string | string[], options?: Partial<LockOptions>): Promise<import("./lock").Lock>;
+  acquire(
+    resources: string | string[],
+    options?: Partial<LockOptions>,
+  ): Promise<import("./lock").Lock>;
   /** Acquire an optimistic lock */
-  acquireOptimistic(resources: string | string[], options?: OptimisticLockOptions): Promise<OptimisticLockResult>;
+  acquireOptimistic(
+    resources: string | string[],
+    options?: OptimisticLockOptions,
+  ): Promise<OptimisticLockResult>;
   /** Create a Lock from an optimistic result */
-  createLockFromOptimistic(resources: string | string[], result: OptimisticLockResult, options: HybridLockOptions): import("./lock").Lock;
+  createLockFromOptimistic(
+    resources: string | string[],
+    result: OptimisticLockResult,
+    options: HybridLockOptions,
+  ): import("./lock").Lock;
   /** Pub/sub waiter (null if not enabled) */
   readonly pubSubWaiter: import("../pubsub/pubsub-waiter").PubSubWaiter | null;
   /** Get a single Redis client for non-consensus read operations */

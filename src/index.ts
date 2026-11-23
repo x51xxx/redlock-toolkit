@@ -73,7 +73,12 @@ import { SemaphoreStrategy } from "./strategies/semaphore-strategy";
 import { CountDownLatchStrategy } from "./strategies/countdown-latch-strategy";
 import { SemaphorePermit } from "./primitives/semaphore";
 import { CountDownLatch } from "./primitives/countdown-latch";
-import { SemaphoreOptions, SemaphoreStatus, CountDownLatchOptions, CountDownLatchStatus } from "./core/types";
+import {
+  SemaphoreOptions,
+  SemaphoreStatus,
+  CountDownLatchOptions,
+  CountDownLatchStatus,
+} from "./core/types";
 
 /**
  * Main RedlockToolkit class implementing advanced distributed locking
@@ -110,7 +115,7 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
     this.pessimisticStrategy = new PessimisticLockStrategy(this);
     this.optimisticStrategy = new OptimisticLockStrategy(this);
     this.hybridStrategy = new HybridLockStrategy(this);
-    
+
     this.config = {
       clients: this.clients,
       defaultLockOptions: { ...DEFAULT_CONFIG, ...config.defaultLockOptions },
@@ -122,14 +127,16 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
     };
 
     this.defaultOptions = {
-      identifier: '', // Will be generated if not provided
+      identifier: "", // Will be generated if not provided
       ttl: this.config.defaultLockOptions.ttl!,
       retryCount: this.config.defaultLockOptions.retryCount!,
       retryDelay: this.config.defaultLockOptions.retryDelay!,
       retryJitter: this.config.defaultLockOptions.retryJitter!,
       driftFactor: this.config.defaultLockOptions.driftFactor!,
       autoExtendThreshold: this.config.defaultLockOptions.autoExtendThreshold!,
-      splitRetries: this.config.defaultLockOptions.splitRetries ?? DEFAULT_CONFIG.splitRetries,
+      splitRetries:
+        this.config.defaultLockOptions.splitRetries ??
+        DEFAULT_CONFIG.splitRetries,
     };
 
     this.circuitBreaker = new CircuitBreakerManager(this.config.circuitBreaker);
@@ -193,7 +200,10 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
       );
     }
 
-    if (config.defaultLockOptions?.ttl !== undefined && config.defaultLockOptions.ttl <= 0) {
+    if (
+      config.defaultLockOptions?.ttl !== undefined &&
+      config.defaultLockOptions.ttl <= 0
+    ) {
       throw new ConfigurationError(
         "ttl",
         config.defaultLockOptions.ttl,
@@ -226,7 +236,9 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
 
     // Validate autoExtendThreshold vs TTL compatibility
     const effectiveTtl = config.defaultLockOptions?.ttl ?? DEFAULT_CONFIG.ttl;
-    const effectiveThreshold = config.defaultLockOptions?.autoExtendThreshold ?? DEFAULT_CONFIG.autoExtendThreshold;
+    const effectiveThreshold =
+      config.defaultLockOptions?.autoExtendThreshold ??
+      DEFAULT_CONFIG.autoExtendThreshold;
     if (effectiveThreshold > 0 && effectiveThreshold >= effectiveTtl) {
       throw new ConfigurationError(
         "autoExtendThreshold",
@@ -243,11 +255,16 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
     // Forward circuit breaker events
     this.circuitBreaker.on(
       "stateChanged",
-      (clientId: unknown, newState: unknown, oldState: unknown, metrics: unknown) => {
+      (
+        clientId: unknown,
+        newState: unknown,
+        oldState: unknown,
+        metrics: unknown,
+      ) => {
         this.emit("circuit:stateChanged", newState);
         this.metrics.updateCircuitBreakerMetrics(
           String(clientId),
-          metrics as CircuitBreakerMetrics
+          metrics as CircuitBreakerMetrics,
         );
       },
     );
@@ -296,7 +313,14 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
             .then(() => client.script("LOAD", script.source))
             .catch((error) => {
               if (this.listenerCount("error") > 0) {
-                this.emit("error", new RedisOperationError("script_load", this.getClientId(client), error));
+                this.emit(
+                  "error",
+                  new RedisOperationError(
+                    "script_load",
+                    this.getClientId(client),
+                    error,
+                  ),
+                );
               }
             }),
         );
@@ -357,7 +381,12 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
       return await this.circuitBreaker.execute(clientId, async () => {
         try {
           // Try with cached script hash first
-          const result = await client.evalsha(script.hash, keys.length, ...keys, ...args);
+          const result = await client.evalsha(
+            script.hash,
+            keys.length,
+            ...keys,
+            ...args,
+          );
           return result;
         } catch (error) {
           const err = error as Error;
@@ -405,13 +434,16 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
        */
       skipClients?: ReadonlySet<RedisClient>;
     },
-    options?: { evaluateResult?: (result: any) => boolean, successPolicy?: 'quorum' | 'any' }
+    options?: {
+      evaluateResult?: (result: any) => boolean;
+      successPolicy?: "quorum" | "any";
+    },
   ): Promise<LockExecutionResult> {
     try {
       const result = await this.consensusManager.execute(
         this.clients,
         operation,
-        options
+        options,
       );
 
       return {
@@ -430,18 +462,25 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
         const cleanupScript = cleanupContext.script ?? SCRIPTS.release;
         const cleanupArgs = cleanupContext.args ?? [cleanupContext.identifier];
         const skip = cleanupContext.skipClients;
-        const cleanupTargets = skip ? this.clients.filter((client) => !skip.has(client)) : this.clients;
-        const cleanupPromises = cleanupTargets.map(client =>
-          this.circuitBreaker.execute(this.getClientId(client), () =>
-            client.eval(
-              cleanupScript.source,
-              cleanupContext.keys.length,
-              ...cleanupContext.keys,
-              ...cleanupArgs
+        const cleanupTargets = skip
+          ? this.clients.filter((client) => !skip.has(client))
+          : this.clients;
+        const cleanupPromises = cleanupTargets.map((client) =>
+          this.circuitBreaker
+            .execute(this.getClientId(client), () =>
+              client.eval(
+                cleanupScript.source,
+                cleanupContext.keys.length,
+                ...cleanupContext.keys,
+                ...cleanupArgs,
+              ),
             )
-          ).catch((err) => {
-            this.logger.warn("Consensus cleanup failed", { clientId: this.getClientId(client), error: String(err) });
-          })
+            .catch((err) => {
+              this.logger.warn("Consensus cleanup failed", {
+                clientId: this.getClientId(client),
+                error: String(err),
+              });
+            }),
         );
         await Promise.all(cleanupPromises);
       }
@@ -458,11 +497,11 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
     options?: Partial<LockOptions>,
   ): Promise<Lock> {
     const resourceList = Array.isArray(resources) ? resources : [resources];
-    
+
     const lockOptions: Required<LockOptions> = {
       ...this.defaultOptions,
       ...options,
-      identifier: '', // Placeholder, will be overwritten
+      identifier: "", // Placeholder, will be overwritten
     };
 
     // Only a non-empty string counts as a caller-supplied identifier. Callers
@@ -472,7 +511,7 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
     // ownership checks, so two such locks would be held at the same time.
     const customIdentifier = options?.identifier;
     lockOptions.identifier =
-      typeof customIdentifier === 'string' && customIdentifier !== ''
+      typeof customIdentifier === "string" && customIdentifier !== ""
         ? customIdentifier
         : this.generateIdentifier();
 
@@ -499,7 +538,11 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
     options: OptimisticLockOptions = {},
   ): Promise<OptimisticLockResult> {
     const resourceList = Array.isArray(resources) ? resources : [resources];
-    return this.optimisticStrategy.update(resourceList, expectedVersion, options);
+    return this.optimisticStrategy.update(
+      resourceList,
+      expectedVersion,
+      options,
+    );
   }
 
   /**
@@ -585,10 +628,12 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
 
     try {
       const result = await this.executeWithConsensus(async (client) => {
-        const response = await this.executeScript(client, SCRIPTS.extend, keys, [
-          lock.identifier,
-          ttl,
-        ]);
+        const response = await this.executeScript(
+          client,
+          SCRIPTS.extend,
+          keys,
+          [lock.identifier, ttl],
+        );
 
         // If response is 0, it means the lock is not owned by this identifier
         if (response === 0) {
@@ -596,7 +641,7 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
             lock.resources,
             lock.identifier,
             lock.expiration,
-            { message: 'Lock not owned by this identifier' }
+            { message: "Lock not owned by this identifier" },
           );
         }
 
@@ -609,10 +654,7 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
         ) + 2;
       const expiration = startTime + ttl - drift;
 
-      this.metrics.recordLockExtended(
-        lock.identifier,
-        Date.now() - startTime,
-      );
+      this.metrics.recordLockExtended(lock.identifier, Date.now() - startTime);
 
       return {
         success: true,
@@ -627,14 +669,14 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
 
       // Preserve the original error message for better error handling
       const originalError = error as Error;
-      const errorMessage = originalError.message || 'Unknown error';
+      const errorMessage = originalError.message || "Unknown error";
 
       // Create a new error that includes the original message
       const extensionError = new LockExtensionError(
         lock.resources,
         lock.identifier,
         lock.expiration,
-        { originalError, message: errorMessage }
+        { originalError, message: errorMessage },
       );
 
       // Ensure the error message contains the original message
@@ -665,24 +707,34 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
     try {
       let result: LockExecutionResult;
       try {
-        result = await this.executeWithConsensus(async (client) => {
-          return this.executeScript(client, SCRIPTS.release, keys, [
-            lock.identifier,
-          ]);
-        }, undefined, {
-          evaluateResult: (res: any) => {
-            if (res === 0) notHeldVotes++;
-            return typeof res === 'number' ? res > 0 : true;
+        result = await this.executeWithConsensus(
+          async (client) => {
+            return this.executeScript(client, SCRIPTS.release, keys, [
+              lock.identifier,
+            ]);
           },
-        });
+          undefined,
+          {
+            evaluateResult: (res: any) => {
+              if (res === 0) notHeldVotes++;
+              return typeof res === "number" ? res > 0 : true;
+            },
+          },
+        );
       } catch (consensusError) {
-        if (consensusError instanceof ConsensusError && notHeldVotes >= quorum) {
+        if (
+          consensusError instanceof ConsensusError &&
+          notHeldVotes >= quorum
+        ) {
           // Majority of nodes report the lock was not held — the lock expired
           // or was acquired by another owner. Not an infrastructure failure,
           // but the caller must know mutual exclusion was not maintained.
           this.activeLocks.delete(lock.identifier);
           this.cacheManager.invalidate(lock.resources);
-          this.metrics.recordLockReleased(lock.identifier, Date.now() - startTime);
+          this.metrics.recordLockReleased(
+            lock.identifier,
+            Date.now() - startTime,
+          );
           return {
             success: false,
             releasedCount: 0,
@@ -703,7 +755,10 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
         for (const resource of lock.resources) {
           const channel = `${this.config.keyPrefix}:notify:lock:${resource}`;
           this.pubSubManager.publish(channel, "released").catch((err) => {
-            this.logger.warn("Failed to publish lock release notification", { channel, error: String(err) });
+            this.logger.warn("Failed to publish lock release notification", {
+              channel,
+              error: String(err),
+            });
           });
         }
       }
@@ -784,7 +839,7 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
             totalReleased += result;
             return result;
           })
-          .catch(() => 0) // Count as 0 if failed
+          .catch(() => 0), // Count as 0 if failed
       );
     }
 
@@ -921,8 +976,8 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
       const idx = Math.floor(i / 3);
       statuses.push({
         resource: resourceList[idx],
-        locked: holder !== '',
-        holder: holder !== '' ? holder : undefined,
+        locked: holder !== "",
+        holder: holder !== "" ? holder : undefined,
         ttl: ttl > 0 ? ttl : undefined,
       });
     }
@@ -1046,7 +1101,10 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
       if (this.pubSubManager) {
         const channel = `${this.config.keyPrefix}:notify:sem:${resource}`;
         this.pubSubManager.publish(channel, "released").catch((err) => {
-          this.logger.warn("Failed to publish semaphore release notification", { channel, error: String(err) });
+          this.logger.warn("Failed to publish semaphore release notification", {
+            channel,
+            error: String(err),
+          });
         });
       }
     };
@@ -1062,7 +1120,11 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
     maxPermits: number,
     options: { mode?: "counter" | "slots" } = {},
   ): Promise<SemaphoreStatus> {
-    return this.semaphoreStrategy.getStatus(resource, maxPermits, options.mode ?? "counter");
+    return this.semaphoreStrategy.getStatus(
+      resource,
+      maxPermits,
+      options.mode ?? "counter",
+    );
   }
 
   /**
@@ -1087,9 +1149,11 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
       name,
       0, // unknown from handle — caller can use getStatus() to learn the actual count
       {
-        countDown: (latch, eventId) => this.countDownLatchStrategy.countDown(latch, eventId),
+        countDown: (latch, eventId) =>
+          this.countDownLatchStrategy.countDown(latch, eventId),
         getStatus: (n) => this.countDownLatchStrategy.getStatus(n),
-        await: (latch, timeoutMs) => this.countDownLatchStrategy.awaitLatch(latch, timeoutMs),
+        await: (latch, timeoutMs) =>
+          this.countDownLatchStrategy.awaitLatch(latch, timeoutMs),
       },
       {
         ttl: 0,
@@ -1126,10 +1190,10 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
       try {
         let cursor = "0";
         do {
-          const [nextCursor, keys] = await this.circuitBreaker.execute(
+          const [nextCursor, keys] = (await this.circuitBreaker.execute(
             this.getClientId(client),
             () => client.scan(cursor, "MATCH", pattern, "COUNT", batchSize),
-          ) as [string, string[]];
+          )) as [string, string[]];
           cursor = nextCursor;
 
           if (keys.length > 0) {
@@ -1171,10 +1235,14 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
     await Promise.all(releasPromises);
 
     // Release all active semaphore permits
-    const semaphoreReleases = Array.from(this.activeSemaphores.values()).map((permit) =>
-      permit.release().catch((err) => {
-        this.logger.warn("Failed to release semaphore permit during shutdown", { identifier: permit.identifier, error: String(err) });
-      }),
+    const semaphoreReleases = Array.from(this.activeSemaphores.values()).map(
+      (permit) =>
+        permit.release().catch((err) => {
+          this.logger.warn(
+            "Failed to release semaphore permit during shutdown",
+            { identifier: permit.identifier, error: String(err) },
+          );
+        }),
     );
     await Promise.all(semaphoreReleases);
     this.activeSemaphores.clear();
