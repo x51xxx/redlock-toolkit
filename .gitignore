@@ -4,3 +4,7 @@ node_modules
 
 !.prettierignore
 .idea
+
+# Local drafts, not published
+examples/archive/
+examples/articles/

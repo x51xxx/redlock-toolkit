@@ -6,7 +6,9 @@ export default defineConfig({
     globals: true,
     exclude: [
       '**/node_modules/**',
-      '**/prototypes/**'
+      '**/prototypes/**',
+      // Example systems need real Redis + Postgres: pnpm run test:examples
+      'examples/**'
     ],
     coverage: {
       provider: 'v8',
