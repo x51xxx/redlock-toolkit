@@ -4,25 +4,28 @@
  * Demonstrates fundamental distributed locking features:
  * simple locks, multi-resource locks, auto-extension, and retry logic.
  *
- * Requires a running Redis instance on localhost:6379.
+ * Requires a running Redis (localhost:6379 by default; override with
+ * REDIS_HOST / REDIS_PORT). Writes keys in DBs 0-2.
  *
  * Usage:
  *   npx tsx examples/basic-usage.ts
  */
 
 import Redis from 'ioredis';
-// For published package: import RedlockToolkit from '@trishchuk/redlock-toolkit';
-import RedlockToolkit from '../src/index';
+// For published package: import RedlockToolkit, { isResourceLocked } from '@trishchuk/redlock-toolkit';
+import RedlockToolkit, { isResourceLocked } from '../src/index';
+
+const REDIS_HOST = process.env.REDIS_HOST ?? 'localhost';
+const REDIS_PORT = Number(process.env.REDIS_PORT ?? 6379);
 
 async function main() {
   console.log('RedlockToolkit - Basic Usage\n');
 
-  // Create Redis clients (in production, use separate Redis instances)
-  const clients = [
-    new Redis({ port: 6379, host: 'localhost', db: 0 }),
-    new Redis({ port: 6379, host: 'localhost', db: 1 }),
-    new Redis({ port: 6379, host: 'localhost', db: 2 }),
-  ];
+  // Three DBs on one server keep the demo self-contained. In production each
+  // client must point at an independent Redis node.
+  const clients = [0, 1, 2].map(
+    (db) => new Redis({ host: REDIS_HOST, port: REDIS_PORT, db }),
+  );
 
   const redlock = new RedlockToolkit({
     clients,
@@ -111,7 +114,9 @@ async function main() {
       console.log('  Successfully acquired lock after retry');
       await retriedLock.release();
     } catch (err) {
-      console.log(`  Failed to acquire after retries: ${(err as Error).message}`);
+      // isResourceLocked() tells contention apart from a Redis outage.
+      const reason = isResourceLocked(err) ? 'still held by someone else' : 'Redis problem';
+      console.log(`  Failed to acquire after retries (${reason}): ${(err as Error).message}`);
     }
 
     console.log('\nAll examples completed.');

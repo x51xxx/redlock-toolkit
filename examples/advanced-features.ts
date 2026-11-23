@@ -1,10 +1,12 @@
 /**
  * RedlockToolkit - Advanced Features Example
  *
- * Demonstrates: error handling, TTL management, metrics collection,
- * force release, lock status, and lock instance methods.
+ * Demonstrates: contention errors, TTL management, metrics collection,
+ * force release, lock status, lock instance methods, and the exact
+ * multi-node semaphore (`mode: 'slots'`).
  *
- * Requires a running Redis instance on localhost:6379.
+ * Requires a running Redis (localhost:6379 by default; override with
+ * REDIS_HOST / REDIS_PORT). Writes keys under the `myapp:` prefix in DBs 0-2.
  *
  * Usage:
  *   npx tsx examples/advanced-features.ts
@@ -12,18 +14,24 @@
 
 import Redis from 'ioredis';
 import RedlockToolkit, {
+  ConsensusError,
   LockTimeoutError,
   ResourceLockedError,
+  holderFingerprint,
+  isResourceLocked,
 } from '../src/index';
+
+const REDIS_HOST = process.env.REDIS_HOST ?? 'localhost';
+const REDIS_PORT = Number(process.env.REDIS_PORT ?? 6379);
 
 async function main() {
   console.log('RedlockToolkit - Advanced Features\n');
 
-  const clients = [
-    new Redis({ port: 6379, host: 'localhost', db: 0 }),
-    new Redis({ port: 6379, host: 'localhost', db: 1 }),
-    new Redis({ port: 6379, host: 'localhost', db: 2 }),
-  ];
+  // Three DBs on one server keep the demo self-contained. In production each
+  // client must point at an independent Redis node.
+  const clients = [0, 1, 2].map(
+    (db) => new Redis({ host: REDIS_HOST, port: REDIS_PORT, db }),
+  );
 
   const redlock = new RedlockToolkit({
     clients,
@@ -50,19 +58,39 @@ async function main() {
   });
 
   try {
-    // --- 1. Error Handling ---
-    console.log('1. Error Handling\n');
+    // --- 1. Contention Errors ---
+    console.log('1. Contention Errors\n');
 
     const lock1 = await redlock.acquire('resource:error-test');
-    console.log('  First lock acquired');
+    console.log(`  First lock acquired (fingerprint ${holderFingerprint(lock1.identifier)})`);
 
+    // Without retries: a held resource throws ResourceLockedError (kind 'busy').
+    // It extends ConsensusError, so older catch blocks keep working.
     try {
       await redlock.acquire('resource:error-test', { retryCount: 0 });
     } catch (error) {
       if (error instanceof ResourceLockedError) {
-        console.log(`  Expected: ResourceLockedError (holder: ${error.currentHolder?.slice(0, 8)}...)`);
-      } else if (error instanceof LockTimeoutError) {
-        console.log(`  Expected: LockTimeoutError after ${error.attemptsCount} attempts`);
+        console.log(`  ResourceLockedError, kind=${error.kind}, holder=${error.holderFingerprint}`);
+        console.log(`  Held by our first lock: ${error.holderFingerprint === holderFingerprint(lock1.identifier)}`);
+        console.log(`  Per-node outcomes: ${error.nodes?.map((n) => n.outcome).join(', ')}`);
+      } else if (error instanceof ConsensusError) {
+        // 'split': simultaneous contenders split the votes, nobody holds it.
+        // 'unavailable': Redis errors decided the round, not contention.
+        console.log(`  ConsensusError, kind=${error.kind}`);
+      } else {
+        throw error;
+      }
+    }
+
+    // With retries: LockTimeoutError keeps the last attempt's error as `cause`.
+    try {
+      await redlock.acquire('resource:error-test', { retryCount: 2, retryDelay: 100 });
+    } catch (error) {
+      if (error instanceof LockTimeoutError) {
+        console.log(`  LockTimeoutError after ${error.attemptsCount} attempts, lastFailure=${error.lastFailure}`);
+        console.log(`  isResourceLocked(error): ${isResourceLocked(error)}`);
+      } else {
+        throw error;
       }
     }
 
@@ -109,7 +137,7 @@ async function main() {
     // --- 4. Force Release (Admin Operation) ---
     console.log('4. Administrative Operations\n');
 
-    const stuckLock = await redlock.acquire('admin:stuck-resource');
+    await redlock.acquire('admin:stuck-resource'); // never released by its holder
     console.log('  Created a stuck lock');
 
     const releaseResult = await redlock.forceRelease(['admin:stuck-resource']);
@@ -166,6 +194,32 @@ async function main() {
     console.log(`  Avg acquire latency: ${summary.averageAcquisitionLatency.toFixed(2)}ms`);
     console.log(`  Retry rate:          ${(summary.retryRate * 100).toFixed(1)}%`);
     console.log(`  Circuit breaker:     ${summary.circuitBreakerHealth.overallState}\n`);
+
+    // --- 8. Exact Semaphore Across Nodes ---
+    console.log('8. Semaphore, slots mode\n');
+
+    // The default 'counter' mode counts permits per node, so on several nodes
+    // it can admit more than maxPermits holders. 'slots' takes one of K mutex
+    // slots on a quorum and never admits more than K. Every client of one
+    // semaphore must use the same mode: the two modes use different keys.
+    const semaphoreOptions = { maxPermits: 2, mode: 'slots' as const, ttl: 5000, retryCount: 0 };
+    const permitA = await redlock.acquireSemaphore('gpu-pool', semaphoreOptions);
+    const permitB = await redlock.acquireSemaphore('gpu-pool', semaphoreOptions);
+    console.log('  Two permits acquired');
+
+    try {
+      await redlock.acquireSemaphore('gpu-pool', semaphoreOptions);
+      console.log('  Unexpected: a third permit was granted');
+    } catch (error) {
+      console.log(`  Third permit refused: ${(error as Error).constructor.name}`);
+    }
+
+    const status = await redlock.getSemaphoreStatus('gpu-pool', 2, { mode: 'slots' });
+    console.log(`  Status: ${JSON.stringify(status)}`);
+
+    await permitA.release();
+    await permitB.release();
+    console.log();
 
     console.log('All advanced examples completed.');
 

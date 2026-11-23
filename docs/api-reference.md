@@ -287,13 +287,14 @@ try {
 }
 ```
 
-#### `getSemaphoreStatus(resource, maxPermits): Promise<SemaphoreStatus>`
+#### `getSemaphoreStatus(resource, maxPermits, options?): Promise<SemaphoreStatus>`
 
 Gets current semaphore status: active permits, holders, and their expiration times.
 
 **Parameters:**
 - `resource` (`string`) - Semaphore resource name
 - `maxPermits` (`number`) - Max permits (for reporting)
+- `options.mode` (`'counter' | 'slots'`, optional) - Which keys to read, default `'counter'`. Must match the mode the permits were acquired with.
 
 **Returns:** `Promise<SemaphoreStatus>`
 
@@ -684,9 +685,12 @@ interface LockOptions {
   retryJitter?: number;            // Random jitter (ms), default 100
   driftFactor?: number;            // Clock drift factor, default 0.01
   autoExtendThreshold?: number;    // Auto-extension threshold (ms), default 500
+  splitRetries?: number;           // Quick retries of split-vote rounds, default 2 (since 1.2.0)
   identifier?: string;             // Custom lock identifier
 }
 ```
+
+`splitRetries`: when simultaneous contenders split the votes so that nobody holds a quorum, the round is retried after 5–25 ms. These retries do not count toward `retryCount`. Set `0` for the 1.1.0 behaviour.
 
 ### `OptimisticLockOptions`
 
@@ -737,6 +741,7 @@ interface LockCacheOptions {
 ```typescript
 interface SemaphoreOptions {
   maxPermits: number;             // Maximum concurrent permit holders
+  mode?: 'counter' | 'slots';     // How permits are counted across nodes, default 'counter' (since 1.2.0)
   ttl?: number;                   // Permit time to live (ms), default 30000
   retryCount?: number;            // Retry attempts when full, default 0
   retryDelay?: number;            // Retry delay (ms), default 200
@@ -746,6 +751,12 @@ interface SemaphoreOptions {
   identifier?: string;            // Custom permit identifier
 }
 ```
+
+`mode`:
+- `'counter'` keeps one ZSET per node. It is exact on a single node, but on N nodes it can admit up to ⌊N·K/(⌊N/2⌋+1)⌋ holders, because each node counts on its own.
+- `'slots'` takes one of K mutex slots on a quorum, so it never admits more than K holders under the usual Redlock timing assumptions.
+
+The two modes use different keys, so every client of one semaphore must use the same mode.
 
 ### `SemaphoreStatus`
 
@@ -886,11 +897,12 @@ Base class for all RedlockToolkit errors.
 
 ### `ResourceLockedError`
 
-Resource is already locked by another process.
+Resource is already locked by another process. `acquire()` throws it when somebody else holds the resource (`kind: 'busy'`). It extends `ConsensusError`, so existing `ConsensusError` handlers still catch it.
 
 **Properties:**
 - `resources: string[]` - Locked resources
-- `currentHolder?: string` - Current holder
+- `currentHolder?: string` - Current holder (not set by `acquire()`; see `holderFingerprint`)
+- `holderFingerprint?: string` - First 16 hex chars of sha1 of the holder's token. Compare with `holderFingerprint(lock.identifier)`.
 
 ### `LockTimeoutError`
 
@@ -899,6 +911,8 @@ Lock acquisition timeout.
 **Properties:**
 - `timeoutMs: number` - Wait time
 - `attemptsCount: number` - Number of attempts
+- `cause?: Error` - The last attempt's error
+- `lastFailure?: 'busy' | 'split' | 'unavailable'` - Why the last attempt failed
 
 ### `ConsensusError`
 
@@ -907,6 +921,16 @@ Failed to achieve Redis server quorum.
 **Properties:**
 - `requiredQuorum: number` - Required quorum
 - `achievedVotes: number` - Achieved votes
+- `kind?: 'busy' | 'split' | 'unavailable'` - Why an acquisition round failed: held by someone else, votes split between simultaneous contenders (nobody holds it), or Redis errors decided the round
+- `nodes?: NodeOutcome[]` - Per-node outcomes: `{ node, outcome: 'acquired' | 'busy' | 'error', error? }`
+- `stats?: LockStats` - Synchronous copy of the round's stats
+
+### Error helpers
+
+- `isResourceLocked(error): boolean` - True for `ResourceLockedError`, or for a `LockTimeoutError` whose `cause` is one. Tells contention apart from an outage.
+- `holderFingerprint(identifier): string` - Fingerprint of a lock token, as reported in `ResourceLockedError.holderFingerprint`.
+- `classifyAcquireRound(stats): 'busy' | 'split' | 'unavailable'` - Classifies a failed round from its votes.
+- `dominantHolder(stats): string | undefined` - The holder fingerprint reported by most nodes in a failed round.
 
 ### `LockExpiredError`
 

@@ -4,7 +4,8 @@
  * Minimal example demonstrating the core lock workflow:
  * acquire -> do work -> release.
  *
- * Requires a running Redis instance on localhost:6379.
+ * Requires a running Redis (localhost:6379 by default; override with
+ * REDIS_HOST / REDIS_PORT). Writes keys in DBs 0-2.
  *
  * Usage:
  *   npx tsx examples/simple-demo.ts
@@ -13,13 +14,16 @@
 import Redis from 'ioredis';
 import RedlockToolkit from '../src/index';
 
+const REDIS_HOST = process.env.REDIS_HOST ?? 'localhost';
+const REDIS_PORT = Number(process.env.REDIS_PORT ?? 6379);
+
 async function main() {
   // --- Setup ---
-  const clients = [
-    new Redis({ port: 6379, host: 'localhost', db: 0 }),
-    new Redis({ port: 6379, host: 'localhost', db: 1 }),
-    new Redis({ port: 6379, host: 'localhost', db: 2 }),
-  ];
+  // Three DBs on one server keep the demo self-contained. In production each
+  // client must point at an independent Redis node.
+  const clients = [0, 1, 2].map(
+    (db) => new Redis({ host: REDIS_HOST, port: REDIS_PORT, db }),
+  );
 
   const toolkit = new RedlockToolkit({
     clients,

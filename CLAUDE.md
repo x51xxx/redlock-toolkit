@@ -33,6 +33,7 @@ pnpm vitest run -t "should acquire lock"
 
 ### Examples
 ```bash
+pnpm run test:examples  # Example systems (examples/systems): starts 3 redis-server + Postgres in Docker itself
 pnpm run example        # Run basic usage example
 pnpm tsx examples/basic-usage.ts
 pnpm tsx examples/simple-demo.ts

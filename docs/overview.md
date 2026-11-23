@@ -55,6 +55,7 @@ src/
 
 tests/            All tests, organized flat by concern
 examples/         Runnable usage examples
+  systems/        Complete example systems with tests on real Redis + Postgres (see example-systems.md)
 docs/             Documentation
 ```
 

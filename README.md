@@ -2,6 +2,8 @@
 
 Advanced Redis distributed locking library for Node.js/TypeScript. Implements the Redlock algorithm with distributed semaphores, countdown latches, circuit breaker, automatic lock extension, optimistic locking, and Prometheus-compatible metrics.
 
+Want to see where it fits in practice? The [use cases on trishchuk.com](https://trishchuk.com/projects/redlock-toolkit/) walk through working systems: ticket sales, leases for an AI agent fleet, soft and hard concurrency limits, a waiting room, and fan-in with a countdown latch.
+
 ## Features
 
 - **Distributed Mutex** — Redlock-algorithm based locking with quorum consensus
@@ -86,6 +88,8 @@ try {
   await permit.release();
 }
 ```
+
+On several Redis nodes the default `counter` mode counts permits per node and can admit more than `maxPermits` holders. Pass `mode: 'slots'` for an exact limit across nodes: each permit is one of `maxPermits` mutex slots taken on a quorum.
 
 ## CountDownLatch
 
@@ -205,11 +209,29 @@ pnpm run test:coverage  # Coverage report
 
 ## Examples
 
+Quick tours of the API (need a Redis on `localhost:6379`; override with `REDIS_HOST` / `REDIS_PORT`):
+
 ```bash
-pnpm tsx examples/simple-demo.ts
-pnpm tsx examples/basic-usage.ts
-pnpm tsx examples/advanced-features.ts
+pnpm tsx examples/simple-demo.ts         # acquire, using(), lock properties
+pnpm tsx examples/basic-usage.ts         # multi-resource locks, auto-extension, retries
+pnpm tsx examples/advanced-features.ts   # contention errors, metrics, admin ops, slots semaphore
 ```
+
+### Example systems
+
+[`examples/systems/`](examples/systems/) holds five complete systems with tests against three real Redis nodes and Postgres. Each one shows where the lock stops and the resource-side check takes over:
+
+- **[ticketing](examples/systems/ticketing/)**: a short lock shields Postgres, which holds every invariant. No seat is sold twice.
+- **[set-lease](examples/systems/set-lease/)**: a fleet of AI agents leases sets of packages; a merge queue fences stale work.
+- **[concurrency-limits](examples/systems/concurrency-limits/)**: a semaphore for a soft budget, mutex slots for a hard limit.
+- **[waiting-room](examples/systems/waiting-room/)**: a queue for a ticket sale, with the admission rate paced by the Redis clock.
+- **[latch-fan-in](examples/systems/latch-fan-in/)**: a latch triggers the final step of a fan-in; the store and a reconciler keep it exactly-once.
+
+```bash
+pnpm run test:examples   # needs redis-server on PATH and Docker; starts and removes its own instances
+```
+
+See [Example Systems](docs/example-systems.md) for details.
 
 ## Documentation
 
@@ -219,6 +241,7 @@ pnpm tsx examples/advanced-features.ts
 - [Redlock Algorithm](docs/redlock-algorithm.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [AI Agent Guide](docs/ai-agent-guide.md)
+- [Example Systems](docs/example-systems.md)
 
 ## Contributing
 
