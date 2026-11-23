@@ -7,13 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-11-23
+
+Typed contention errors, quick retries for split votes, an exact multi-node semaphore mode, and the R16 preload fix.
+
+### Added
+
+- `acquire()` on a resource somebody else holds now throws `ResourceLockedError` (audit finding R22), as the README and docs already promised. It extends `ConsensusError`, so existing `catch (e instanceof ConsensusError)` code keeps working, and its message keeps the 1.1.0 `Failed to achieve quorum: x/y votes` wording as a suffix.
+- `ConsensusError` gains `kind` (`'busy'`, `'split'` or `'unavailable'`), `nodes` (per-node outcomes: `acquired` / `busy` / `error`) and `stats` (a synchronous copy of what `attempts[0]` resolves to). A split vote, where simultaneous contenders each won some nodes and nobody holds a quorum, surfaces as `ConsensusError` with `kind: 'split'`, not as `ResourceLockedError`.
+- `ResourceLockedError.holderFingerprint`: the first 16 hex chars of sha1 of the holder's token, so callers can tell holders apart without seeing raw tokens. Compare with `holderFingerprint(lock.identifier)`.
+- `LockTimeoutError` carries the last attempt's error as `cause` and its classification as `lastFailure`; the message appends the last error's message.
+- Helpers `isResourceLocked(error)` (true for `ResourceLockedError`, or a `LockTimeoutError` caused by one), `holderFingerprint()`, `classifyAcquireRound()` and `dominantHolder()`.
+- `splitRetries` lock option (default `2`): quick retries 5–25 ms apart for split rounds only. They do not count toward `retryCount`. Measured on three Redis nodes, they cut split rounds under contention from 15–55% to 0%. Set `0` to restore the 1.1.0 behaviour.
+- Semaphore `mode: 'slots'` (opt-in): K mutex slots, each acquired on a quorum, so a multi-node semaphore never admits more than K holders (audit findings R4/R4b, R5). The default `counter` mode can admit up to ⌊N·K/(⌊N/2⌋+1)⌋ holders on several nodes. The two modes use different keys, so every client of one semaphore must use the same mode. `getSemaphoreStatus(resource, maxPermits, { mode })` reads either.
+- `RedlockToolkit.getClients()` returns all Redis clients in configuration order.
+- Example systems in `examples/systems/`: ticketing, set leases for an agent fleet, soft and hard concurrency limits, a waiting room, and latch fan-in. Each runs against three real Redis nodes and Postgres (`pnpm run test:examples`; needs `redis-server` and Docker). See `docs/example-systems.md`.
+
 ### Fixed
 
 - Script preloading no longer goes through the circuit breaker (audit finding R16). The constructor sends one `SCRIPT LOAD` per Lua script to every client, and every script already falls back from EVALSHA to EVAL on NOSCRIPT, so the preload is only an optimisation. Through the breaker, loads that failed — Redis not yet connected — or merely did not settle within `operationTimeout` — an event loop busy for a moment after construction is enough, because the breaker's timers run before the socket replies are read — counted as consecutive failures, opened the breaker and refused every lock on a healthy Redis for `resetTimeout` (60 s by default). A failed load is still reported as an `error` event (`RedisOperationError`, operation `script_load`). Pinned by `tests/preload-breaker.test.ts` and the R16 regression test, now a plain test.
+- A failed script preload emits `error` only when an `error` listener is attached. Without one, `EventEmitter` throws on `emit('error')`, which inside the preload's `catch` became an unhandled rejection.
+- `tests/real-redis-semaphore-latch.test.ts` connects to the Redis configured by `REDLOCK_TEST_REDIS_*`, not a hardcoded `localhost:6379`. It checked one Redis for availability and could run `FLUSHDB` on another.
 
 ### Changed
 
 - `CHANGELOG.md` is now included in the npm package.
+- README links to the use cases on [trishchuk.com](https://trishchuk.com/projects/redlock-toolkit/).
+- `examples/simple-demo.ts`, `basic-usage.ts` and `advanced-features.ts` read `REDIS_HOST` / `REDIS_PORT`. `advanced-features.ts` shows the 1.2.0 contention errors and the `slots` semaphore; its error-handling section printed nothing on 1.1.0, where a held resource threw a plain `ConsensusError`.
+- API reference documents `splitRetries`, semaphore `mode`, the new error fields and the error helpers.
+- Source files reformatted with Prettier; no behaviour change.
 - Changelog: 0.9.2 and 0.10.0 are marked as never published to npm, and links that pointed at tags that do not exist now point at commits or at the npm versions.
 
 ## [1.1.0] - 2026-11-21
@@ -159,7 +181,8 @@ _Not published to npm: these changes were first released in 1.0.0._
 - Full TypeScript strict-mode support with complete type definitions.
 - Test suite: unit, integration, edge-case, stress, consensus-failure, data-integrity, and metrics tests.
 
-[Unreleased]: https://github.com/x51xxx/redlock-toolkit/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/x51xxx/redlock-toolkit/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/x51xxx/redlock-toolkit/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/x51xxx/redlock-toolkit/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/x51xxx/redlock-toolkit/compare/644e4da5f41ca0f32ea5bc8876315c7078fe715a...v1.0.0
 [0.10.0]: https://github.com/x51xxx/redlock-toolkit/commit/644e4da5f41ca0f32ea5bc8876315c7078fe715a

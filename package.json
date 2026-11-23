@@ -1,6 +1,6 @@
 {
   "name": "@trishchuk/redlock-toolkit",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Advanced Redis distributed locking library with Redlock algorithm, Circuit Breaker pattern, automatic extension and optimistic locking support",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
