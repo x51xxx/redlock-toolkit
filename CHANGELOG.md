@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A lock whose quorum answered after its validity window (audit finding R9) now releases those grants on every node at once and retries while `retryCount` allows. Before, `acquire()` threw `LockTimeoutError` and left the keys to block other clients until their TTL. With no retries left it still throws `LockTimeoutError` with `context.reason: 'Lock would be expired due to clock drift'`, now without the leftover keys.
+- Lock and permit validity is measured on the monotonic clock (`performance.now()`) and only anchored to `Date.now()` at the end, so a wall-clock step during acquisition or extension cannot stretch or shrink a lock's expiration. Applies to `acquire()`, `extend()`, semaphores and the internal Redlock used by optimistic locking.
+- Counter-mode semaphore permits were dated from when the quorum's reply arrived, not from when the request was sent, so their `expiration` overstated validity by the length of the round. They are now dated from the send, like locks.
+- Removed an empty `Stability verification sweeps` placeholder from the acquire path.
+
 ### Documentation
 
 - Valkey support: the real-server suites pass on Valkey 8.1.12 and 9.2.0 (123/123, same as on Redis 8.10), and the example systems pass on three Valkey 9.2 nodes and on a mixed set of two Valkey nodes and one Redis node (155/155 each), all through ioredis with no code changes. New `docs/valkey.md` lists what was tested, what was not (Valkey 7.2, Valkey Cluster, the iovalkey client; Valkey GLIDE is not supported), how to run the suites against Valkey and the recommended server settings. The README, `docs/overview.md` and `CLAUDE.md` now name Valkey next to Redis.

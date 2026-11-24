@@ -11,6 +11,7 @@ import {
   NodeOutcome,
 } from "../core/errors";
 import { SCRIPTS } from "../utils/scripts";
+import { remainingValidity } from "../utils/validity";
 
 export class PessimisticLockStrategy {
   constructor(private readonly toolkit: ILockToolkit) {}
@@ -23,7 +24,7 @@ export class PessimisticLockStrategy {
     const keys = resources.map((r) => this.toolkit.generateLockKey(r));
 
     const startTime = Date.now();
-    let lastAttemptStart = startTime;
+    let expiration = 0;
     let lastError: Error | undefined;
     let attempts = 0;
     const maxAttempts =
@@ -33,7 +34,9 @@ export class PessimisticLockStrategy {
     let acquired = false;
     while (attempts < maxAttempts && !acquired) {
       attempts++;
-      lastAttemptStart = Date.now();
+      // Each node starts the TTL when it receives the SET, so the lock is valid from here.
+      // Elapsed time is measured on the monotonic clock: a wall-clock step must not stretch validity.
+      const attemptStartedAt = performance.now();
 
       // Nodes whose acquire script answered 0 in THIS attempt. For a single
       // key that answer is definitive: the script checks before it writes,
@@ -76,6 +79,22 @@ export class PessimisticLockStrategy {
           },
         );
 
+        const validity = remainingValidity(
+          attemptStartedAt,
+          options.ttl,
+          options.driftFactor,
+        );
+        if (validity <= 0) {
+          // The quorum answered, but too late: the grants expire before the caller could use them.
+          // Release them now rather than leaving them to block other clients until their TTL.
+          await this.releaseQuietly(keys, identifier);
+          throw new LockTimeoutError(options.ttl, attempts, {
+            reason: "Lock would be expired due to clock drift",
+            resources,
+            validityMs: Math.round(validity),
+          });
+        }
+        expiration = Date.now() + validity;
         acquired = true;
       } catch (error) {
         lastError = this.describeFailure(error as Error, resources);
@@ -130,8 +149,12 @@ export class PessimisticLockStrategy {
           undefined,
           lastError,
         );
-      } else if (lastError instanceof ConsensusError) {
-        throw lastError; // ResourceLockedError (busy) or ConsensusError (split / unavailable)
+      } else if (
+        lastError instanceof ConsensusError ||
+        lastError instanceof LockTimeoutError
+      ) {
+        // ResourceLockedError (busy), ConsensusError (split / unavailable), or a grant that arrived too late
+        throw lastError;
       } else if (!lastError || isRetryableError(lastError)) {
         throw new LockTimeoutError(
           Date.now() - startTime,
@@ -142,21 +165,6 @@ export class PessimisticLockStrategy {
       } else {
         throw lastError;
       }
-    }
-
-    const drift = Math.round(options.driftFactor * options.ttl) + 2;
-    const expiration = lastAttemptStart + options.ttl - drift;
-
-    if (expiration <= Date.now()) {
-      throw new LockTimeoutError(options.ttl, attempts, {
-        reason: "Lock would be expired due to clock drift",
-        resources,
-      });
-    }
-
-    // Stability verification sweeps
-    if (options.retryCount > 0) {
-      // ... [omitted for brevity, but would be moved here]
     }
 
     const lock = new Lock(
@@ -179,6 +187,25 @@ export class PessimisticLockStrategy {
     );
 
     return lock;
+  }
+
+  /**
+   * Release this attempt's grants on every node, ignoring failures: the release script is
+   * ownership-checked, so it is a no-op where our token is absent.
+   */
+  private async releaseQuietly(
+    keys: string[],
+    identifier: string,
+  ): Promise<void> {
+    await Promise.all(
+      this.toolkit
+        .getClients()
+        .map((client) =>
+          this.toolkit
+            .executeScript(client, SCRIPTS.release, keys, [identifier])
+            .catch(() => undefined),
+        ),
+    );
   }
 
   /**

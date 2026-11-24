@@ -13,6 +13,7 @@ import {
 } from "../utils/scripts";
 import { AutoExtensionManager } from "../utils/auto-extension-manager";
 import { Logger, SilentLogger } from "../core/logger";
+import { remainingValidity } from "../utils/validity";
 
 export interface RedlockOptions {
   /**
@@ -255,8 +256,7 @@ export class InternalRedlock extends EventEmitter {
     lock: InternalRedlockLock,
     ttl: number,
   ): Promise<InternalRedlockLock> {
-    const startTime = Date.now();
-    const drift = Math.round(this.options.driftFactor * ttl) + 2;
+    const startedAt = performance.now();
 
     const promises = this.clients.map(async (client) => {
       try {
@@ -276,15 +276,18 @@ export class InternalRedlock extends EventEmitter {
     const successCount = results.filter(Boolean).length;
     const quorum = Math.floor(this.clients.length / 2) + 1;
 
-    const elapsed = Date.now() - startTime;
-    const validity = ttl - elapsed - drift;
+    const validity = remainingValidity(
+      startedAt,
+      ttl,
+      this.options.driftFactor,
+    );
 
     if (successCount >= quorum && validity > 0) {
       return new InternalRedlockLock(this, {
         resources: lock.resources,
         value: lock.value,
         ttl,
-        validity: startTime + validity,
+        validity: Date.now() + validity,
       });
     }
 
@@ -361,8 +364,7 @@ export class InternalRedlock extends EventEmitter {
     value: string,
     ttl: number,
   ): Promise<RedlockResource | null> {
-    const startTime = Date.now();
-    const drift = Math.round(this.options.driftFactor * ttl) + 2;
+    const startedAt = performance.now();
 
     const promises = this.clients.map(async (client) => {
       try {
@@ -382,15 +384,18 @@ export class InternalRedlock extends EventEmitter {
     const successCount = results.filter(Boolean).length;
     const quorum = Math.floor(this.clients.length / 2) + 1;
 
-    const elapsed = Date.now() - startTime;
-    const validity = ttl - elapsed - drift;
+    const validity = remainingValidity(
+      startedAt,
+      ttl,
+      this.options.driftFactor,
+    );
 
     if (successCount >= quorum && validity > 0) {
       return {
         resources,
         value,
         ttl,
-        validity: startTime + validity,
+        validity: Date.now() + validity,
       };
     }
 

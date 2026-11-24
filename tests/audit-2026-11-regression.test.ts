@@ -441,7 +441,8 @@ describe.skipIf(!available)('Audit 2026-11 regression (real Redis)', () => {
       expect(isAbortSignal).toBe(true);
     });
 
-    knownBug('R9 an acquire that ends with validity <= 0 releases its keys', async () => {
+    // Fixed in 1.3.0: the late grant is released before the error (or a retry).
+    it('R9 an acquire that ends with validity <= 0 releases its keys', async () => {
       const n = node(DB[0]);
       const t = tk([n]);
       const err = await t.acquire('r9', { ttl: 5000, driftFactor: 1 }).catch((e) => e);

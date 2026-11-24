@@ -37,6 +37,7 @@ import {
 import { CircuitBreakerManager } from "./patterns/circuit-breaker";
 import { MetricsCollector } from "./utils/metrics";
 import { SCRIPTS, LuaScript } from "./utils/scripts";
+import { validUntil } from "./utils/validity";
 
 import { Logger, LoggerFactory } from "./core/logger";
 import { ConsensusManager } from "./utils/consensus-manager";
@@ -624,6 +625,7 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
     options?: Partial<LockOptions>,
   ): Promise<LockExtensionResult> {
     const startTime = Date.now();
+    const startedAt = performance.now();
     const keys = lock.resources.map((r) => this.generateLockKey(r));
 
     try {
@@ -648,11 +650,11 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
         return response;
       });
 
-      const drift =
-        Math.round(
-          (options?.driftFactor ?? this.defaultOptions.driftFactor) * ttl,
-        ) + 2;
-      const expiration = startTime + ttl - drift;
+      const expiration = validUntil(
+        startedAt,
+        ttl,
+        options?.driftFactor ?? this.defaultOptions.driftFactor,
+      );
 
       this.metrics.recordLockExtended(lock.identifier, Date.now() - startTime);
 

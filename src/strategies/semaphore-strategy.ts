@@ -19,6 +19,7 @@ import {
   NodeOutcome,
 } from "../core/errors";
 import { SCRIPTS } from "../utils/scripts";
+import { validUntil } from "../utils/validity";
 import { SemaphorePermit } from "../primitives/semaphore";
 
 const DEFAULT_SEMAPHORE_OPTIONS = {
@@ -64,9 +65,10 @@ export class SemaphoreStrategy {
     const maxAttempts = opts.retryCount === -1 ? Infinity : opts.retryCount + 1;
 
     let acquired = false;
-    let acquiredAt = 0;
+    let attemptStartedAt = 0;
     while (attempts < maxAttempts && !acquired) {
       attempts++;
+      attemptStartedAt = performance.now();
 
       let semaphoreFullResponse: number[] | null = null;
       try {
@@ -94,7 +96,6 @@ export class SemaphoreStrategy {
         );
 
         acquired = true;
-        acquiredAt = Date.now();
       } catch (error) {
         if (semaphoreFullResponse) {
           lastError = new SemaphoreFullError(
@@ -141,8 +142,8 @@ export class SemaphoreStrategy {
       throw new LockTimeoutError(Date.now() - startTime, attempts);
     }
 
-    const drift = Math.round(opts.driftFactor * opts.ttl) + 2;
-    const expiration = acquiredAt + opts.ttl - drift;
+    // Valid from when the winning request was sent, not from when its reply arrived
+    const expiration = validUntil(attemptStartedAt, opts.ttl, opts.driftFactor);
 
     const permit = new SemaphorePermit(
       resource,
@@ -298,6 +299,7 @@ export class SemaphoreStrategy {
     const full = new Set<RedisClient>();
     const errors = new Map<RedisClient, Error>();
     const startTime = Date.now();
+    const startedAt = performance.now();
     let winner: number | undefined;
 
     return new Promise<{
@@ -308,10 +310,20 @@ export class SemaphoreStrategy {
       full: Set<RedisClient>;
       errors: Map<RedisClient, Error>;
       startTime: number;
+      startedAt: number;
     }>((resolve) => {
       let settled = 0;
       const done = () =>
-        resolve({ winner, quorum, tally, claims, full, errors, startTime });
+        resolve({
+          winner,
+          quorum,
+          tally,
+          claims,
+          full,
+          errors,
+          startTime,
+          startedAt,
+        });
       for (const client of clients) {
         this.toolkit
           .executeScript(client, SCRIPTS.semaphoreSlotAcquire, candidates, [
@@ -383,11 +395,10 @@ export class SemaphoreStrategy {
               identifier,
             );
         }
-        const drift = Math.round(opts.driftFactor * opts.ttl) + 2;
         return new SemaphorePermit(
           resource,
           identifier,
-          round.startTime + opts.ttl - drift,
+          validUntil(round.startedAt, opts.ttl, opts.driftFactor),
           {
             extend: async (p, ttl) => this.extend(p, ttl),
             release: async (p) => this.release(p),
@@ -417,11 +428,10 @@ export class SemaphoreStrategy {
               identifier,
             );
         }
-        const drift = Math.round(opts.driftFactor * opts.ttl) + 2;
         return new SemaphorePermit(
           resource,
           identifier,
-          round.startTime + opts.ttl - drift,
+          validUntil(round.startedAt, opts.ttl, opts.driftFactor),
           {
             extend: async (p, ttl) => this.extend(p, ttl),
             release: async (p) => this.release(p),
@@ -571,7 +581,7 @@ export class SemaphoreStrategy {
     ttl: number,
   ): Promise<{ success: boolean; expiration: number }> {
     const key = this.slotKey(permit.resource, permit.slot!);
-    const startedAt = Date.now();
+    const startedAt = performance.now();
     try {
       await this.toolkit.executeWithConsensus(
         (client: RedisClient) =>
@@ -584,8 +594,14 @@ export class SemaphoreStrategy {
         undefined,
         { evaluateResult: (res: unknown) => Number(res) >= 1 },
       );
-      const drift = Math.round(DEFAULT_SEMAPHORE_OPTIONS.driftFactor * ttl) + 2;
-      return { success: true, expiration: startedAt + ttl - drift };
+      return {
+        success: true,
+        expiration: validUntil(
+          startedAt,
+          ttl,
+          DEFAULT_SEMAPHORE_OPTIONS.driftFactor,
+        ),
+      };
     } catch {
       return { success: false, expiration: permit.expiration };
     }
