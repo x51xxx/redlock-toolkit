@@ -66,6 +66,28 @@ describe('createMockClients', () => {
   });
 });
 
+describe('createMockClients: script cache like a server (1.3.0)', () => {
+  it('clients of one node share its script cache, across calls', async () => {
+    const [a] = createMockClients(1, { basePort: 47_100 }) as unknown as Mock[];
+    const [b] = createMockClients(1, { basePort: 47_100 }) as unknown as Mock[];
+    const hash = (await a.script('LOAD', 'return 11')) as string;
+    expect(await b.evalsha(hash, 0)).toBe(11);
+    await a.script('FLUSH');
+    await expect(b.evalsha(hash, 0)).rejects.toThrow(/NOSCRIPT/);
+  });
+
+  it('EVAL caches the script it ran, and only one that ran', async () => {
+    const [c] = mocks(1);
+    const hash = createHash('sha1').update('return 7').digest('hex');
+    expect(await c.eval('return 7', 0)).toBe(7);
+    expect(await c.script('EXISTS', hash)).toEqual([1]);
+    expect(await c.evalsha(hash, 0)).toBe(7);
+    const broken = 'return (';
+    await expect(c.eval(broken, 0)).rejects.toThrow();
+    expect(await c.script('EXISTS', createHash('sha1').update(broken).digest('hex'))).toEqual([0]);
+  });
+});
+
 describe('RedlockToolkit on mock clients', () => {
   let toolkit: RedlockToolkit | undefined;
   afterEach(async () => {

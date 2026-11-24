@@ -4,7 +4,7 @@
  * specific to the adapter.
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeAll, afterAll } from 'vitest';
 import RedlockToolkit, { NodeRedisAdapter, isNodeRedisClient } from '../src/index';
 import { ConfigurationError } from '../src/core/errors';
 import Redis from 'ioredis';
@@ -36,7 +36,14 @@ describe.skipIf(!available).each(['redis', 'redis5', 'redis4'])('node-redis adap
   };
   const opened: NodeClient[] = [];
   const toolkits: RedlockToolkit[] = [];
-  const raw = createRedisClient(DB);
+  // Opened in beforeAll, not in the describe body, which runs even when the suite is skipped
+  let raw: Redis;
+  beforeAll(() => {
+    raw = createRedisClient(DB);
+  });
+  afterAll(async () => {
+    await raw?.quit().catch(() => raw.disconnect());
+  });
 
   async function nodeClient(): Promise<NodeClient> {
     const c = lib.createClient({ socket: { host: HOST, port: PORT }, database: DB });

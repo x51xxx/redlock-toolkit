@@ -117,6 +117,17 @@ export interface MockClientsOptions {
 
 let nextBasePort = 40_000;
 
+/** One script cache per mock node (port), shared by every client of that node, as on a real server */
+const scriptCaches = new Map<number, Map<string, string>>();
+function scriptCacheFor(port: number): Map<string, string> {
+  let cache = scriptCaches.get(port);
+  if (!cache) {
+    cache = new Map();
+    scriptCaches.set(port, cache);
+  }
+  return cache;
+}
+
 /**
  * Patch one ioredis-mock client so the toolkit's scripts run on it. `scripts` is the node's script cache,
  * shared with its duplicates like a real server's.
@@ -126,8 +137,12 @@ function patch(client: MockClient, scripts: Map<string, string>): MockClient {
   const evalScript = (source: string, numKeys: number, rest: Args) =>
     runEval(wrapScript(source), numKeys, ...rest);
 
-  client.eval = (source: string, numKeys: number, ...rest: Args) =>
-    evalScript(source, numKeys, rest);
+  // Like Redis, EVAL caches a script that ran, so a later EVALSHA of the same source finds it
+  client.eval = async (source: string, numKeys: number, ...rest: Args) => {
+    const result = await evalScript(source, numKeys, rest);
+    scripts.set(sha1(source), source);
+    return result;
+  };
 
   client.evalsha = (hash: string, numKeys: number, ...rest: Args) => {
     const source = scripts.get(String(hash).toLowerCase());
@@ -189,7 +204,7 @@ export function createMockClients(
     (_, i) =>
       patch(
         new RedisMock({ host: "mock", port: basePort + i }),
-        new Map(),
+        scriptCacheFor(basePort + i),
       ) as unknown as RedisClient,
   );
 }
