@@ -24,16 +24,16 @@ Redis and Valkey nodes can be mixed in one Redlock set: the example systems also
 
 ## What has been tested
 
-Runs on the 1.3.0 branch, default (non-cluster) server configuration:
+Runs on the 1.3.0 branch, default (non-cluster) server configuration. "Real-server set" is the six real-server suites below plus `tests/node-redis-adapter.test.ts`, `tests/semaphore-late-grant.test.ts` and `tests/ported/` (180 tests):
 
-| Server         | Version | Client | Suites | Result |
-|----------------|---------|--------|--------|--------|
-| Valkey         | 9.2.0   | ioredis 5 | Real-server suites + node-redis adapter tests, one node | 141 / 141 passed* |
-| Valkey         | 8.1.12  | ioredis 5 | Real-server suites + node-redis adapter tests, one node | 141 / 141 passed |
-| Valkey         | 9.2.0, 8.1.12 | node-redis 6 | `real-redis` and `real-redis-semaphore-latch` suites (`REDLOCK_TEST_CLIENT=redis`) | 67 / 67 passed on each |
-| Valkey         | 9.2.0   | ioredis 5 | Example systems (`pnpm run test:examples`), three nodes + Postgres | 155 / 155 passed* |
+| Server  | Version | Client | Suites | Result |
+|---------|---------|--------|--------|--------|
+| Valkey  | 8.1.12  | ioredis 5 (node-redis 4–6 in the adapter tests) | Real-server set, one node | 180 / 180 passed |
+| Valkey  | 9.2.0   | ioredis 5 (node-redis 4–6 in the adapter tests) | Real-server set, one node | 178 / 180 in the full run; the two failures (cross-process competition, audit R14 shutdown) passed 3 of 3 reruns |
+| Valkey  | 9.2.0, 8.1.12 | node-redis 6 | `real-redis` and `real-redis-semaphore-latch` (`REDLOCK_TEST_CLIENT=redis`) | 67 / 67 passed on each |
+| Valkey  | 9.2.0   | ioredis 5 | Example systems (`pnpm run test:examples`), three nodes + Postgres | 155 / 155 passed |
 
-\* With the machine under heavy load, statistical tests (split votes, the R4b slots scenario, the latch first-responder measurement) failed once and passed on every rerun; the same tests behave the same way on Redis.
+The machine was under heavy load during these runs; the same timing-sensitive tests occasionally fail on Redis under load too.
 
 Measured earlier on the 1.2.0 code: the same real-server suites passed 123 / 123 on Valkey 9.2.0, Valkey 8.1.12 and Redis 8.10.2, and the example systems passed 155 / 155 on a mixed Redlock set of two Valkey 9.2 nodes and one Redis 8.10.2 node.
 
