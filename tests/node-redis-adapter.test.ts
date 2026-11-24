@@ -53,9 +53,10 @@ describe.skipIf(!available).each(['redis', 'redis5', 'redis4'])('node-redis adap
     return t;
   }
 
+  /** Connections on this file's db only: other test files run in parallel on other dbs. */
   async function connectionCount(): Promise<number> {
     const list = (await raw.client('LIST')) as string;
-    return list.trim().split('\n').length;
+    return list.trim().split('\n').filter((line) => line.includes(` db=${DB} `)).length;
   }
 
   beforeAll(async () => {
@@ -119,7 +120,8 @@ describe.skipIf(!available).each(['redis', 'redis5', 'redis4'])('node-redis adap
 
     await t.shutdown();
     toolkits.splice(toolkits.indexOf(t), 1);
-    await sleep(50);
+    // The server drops a closed connection from CLIENT LIST asynchronously
+    for (let i = 0; i < 40 && (await connectionCount()) !== before; i++) await sleep(50);
     expect(await connectionCount()).toBe(before);
     expect(c.isOpen).toBe(true);
     expect(await c.sendCommand(['PING'])).toBe('PONG');
