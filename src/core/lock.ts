@@ -11,11 +11,30 @@ import {
   ActiveLockInfo,
 } from "./types";
 import {
+  ConsensusError,
   LockExpiredError,
   LockExtensionError,
   LockReleaseError,
 } from "./errors";
 import { AutoExtensionManager } from "../utils/auto-extension-manager";
+
+/**
+ * An extension failed only for transport reasons: the round missed its quorum, and no node said the token
+ * was gone (every node that failed threw or timed out). Retrying is then safe. If any node answered that it
+ * does not hold our token, the lock may belong to someone else, and the caller must be told at once.
+ */
+export function isTransientExtensionFailure(error: Error): boolean {
+  const original =
+    error instanceof LockExtensionError
+      ? (error.context?.originalError as Error | undefined)
+      : error;
+  if (!(original instanceof ConsensusError) || !original.stats) return false;
+  const failures = [...original.stats.votesAgainst.values()];
+  return (
+    failures.length > 0 &&
+    failures.every((failure) => !(failure instanceof LockExtensionError))
+  );
+}
 
 /**
  * Represents an acquired distributed lock
@@ -226,6 +245,7 @@ export class Lock {
         }
         return result;
       },
+      isTransientFailure: isTransientExtensionFailure,
       onError: (error) => {
         if (error instanceof LockExpiredError) {
           // Already a proper error type

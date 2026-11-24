@@ -48,6 +48,17 @@ export interface AutoExtensionConfig {
   extend: (ttl: number) => Promise<{ success: boolean; expiration: number }>;
   /** Optional error handler */
   onError?: (error: Error) => void;
+  /**
+   * Whether a thrown extension error is transient (timeouts, connection errors, an open breaker) rather
+   * than proof the lock is gone. A transient failure is retried while validity remains; any other failure
+   * aborts the signal at once. Without it every failure aborts, as in 1.2.0.
+   */
+  isTransientFailure?: (error: Error) => boolean;
+}
+
+/** Delay before retrying a transiently failed extension: a quarter of what is left, 50–500 ms. */
+function extensionRetryDelay(timeToExpiration: number): number {
+  return Math.min(500, Math.max(50, Math.floor(timeToExpiration / 4)));
 }
 
 export interface AutoExtensionSignal extends EventEmitter {
@@ -306,11 +317,29 @@ export class AutoExtensionManager {
       }
     } catch (error) {
       const err = error as Error;
+      if (!this._stopped && this.retryIfTransient(err)) return;
       this.signal?.abort(err);
       this.config.onError?.(err);
     } finally {
       this.extensionPromise = undefined;
     }
+  }
+
+  /**
+   * Schedule another extension attempt after a transient failure, if the lock is still valid long enough
+   * for it. The expiry watchdog stays armed, so the signal is aborted if validity runs out first.
+   */
+  private retryIfTransient(error: Error): boolean {
+    if (!this.config.isTransientFailure?.(error)) return false;
+    if (!this.signal || this.signal.aborted) return false;
+    const delay = extensionRetryDelay(this.timeToExpiration);
+    if (this.timeToExpiration <= delay) return false;
+    this.extensionTimer = setTimeout(() => {
+      this.extensionTimer = undefined;
+      if (this._stopped) return;
+      this.extensionPromise = this.performExtension();
+    }, delay);
+    return true;
   }
 
   /**
