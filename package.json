@@ -3,6 +3,7 @@
   "version": "1.2.0",
   "description": "Advanced Redis distributed locking library with Redlock algorithm, Circuit Breaker pattern, automatic extension and optimistic locking support",
   "main": "dist/index.js",
+  "module": "dist/index.mjs",
   "types": "dist/index.d.ts",
   "files": [
     "dist/**/*",
@@ -11,7 +12,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc --project tsconfig.build.json",
+    "build": "tsc --project tsconfig.build.json && node scripts/build-esm.mjs",
     "build:watch": "tsc --watch",
     "test": "vitest",
     "test:run": "vitest run",
@@ -66,9 +67,14 @@
   },
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "require": "./dist/index.js",
-      "import": "./dist/index.js",
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
       "default": "./dist/index.js"
     },
     "./algorithms/redlock": {
@@ -92,9 +98,6 @@
       ],
       "algorithms/optimistic-redlock": [
         "dist/deprecated/optimistic-redlock.d.ts"
-      ],
-      "*": [
-        "dist/*"
       ]
     }
   },

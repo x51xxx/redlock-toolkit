@@ -37,7 +37,7 @@ For the full API surface, see [api-reference.md](./api-reference.md).
 | Data store  | Redis 3.2+ or Valkey (tested 8.1, 9.2; see [valkey.md](./valkey.md)); Lua scripts required |
 | Redis client| ioredis v4.x / v5.x                     |
 | Test runner | Vitest                                   |
-| Module      | CommonJS                                 |
+| Module      | CommonJS, plus an ES module entry wrapping it (`dist/index.mjs`) |
 
 ## Project Structure
 

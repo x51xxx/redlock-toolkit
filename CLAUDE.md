@@ -145,7 +145,7 @@ Tests organized by concern in `/tests`:
 ## TypeScript Configuration
 
 - Target: ES2022 (in tsconfig.json)
-- Module: CommonJS
+- Module: CommonJS. `pnpm run build` also runs `scripts/build-esm.mjs`, which writes `dist/index.mjs` + `dist/index.d.mts`: an ES module wrapper over the CJS build (one copy of each class, so `instanceof` works across ESM and CJS). `exports["."]` maps `import` to it
 - Strict mode enabled
 - Source maps included in development
 - Build output to `dist/` directory
