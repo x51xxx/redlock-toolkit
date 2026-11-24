@@ -22,6 +22,19 @@ export type RedisClientInput =
   | import("../adapters/node-redis").NodeRedisClientLike;
 
 /**
+ * What `getClients()` / `getClientForRead()` hand back for a configured client type: ioredis clients as they
+ * are, node-redis clients as their `NodeRedisAdapter`. The node-redis test comes first so it still holds when
+ * ioredis is not installed and `RedisClient` degrades to `any`. `any` clients map to either kind.
+ *
+ * Deliberately no special case for `any` (`0 extends 1 & T`): it makes TypeScript treat the toolkit's type
+ * parameter as invariant, and an ioredis toolkit would no longer fit a bare `RedlockToolkit` annotation.
+ */
+export type ToolkitClient<T = RedisClient> =
+  T extends import("../adapters/node-redis").NodeRedisClientLike
+    ? import("../adapters/node-redis").NodeRedisAdapter
+    : RedisClient;
+
+/**
  * Lock configuration options
  */
 export interface LockOptions {
@@ -81,9 +94,11 @@ export interface PubSubConfig {
 /**
  * RedlockToolkit configuration
  */
-export interface RedlockToolkitConfig {
+export interface RedlockToolkitConfig<
+  TClient extends RedisClientInput = RedisClientInput,
+> {
   /** Redis clients for distributed consensus: ioredis clients or clusters, or node-redis v4–v6 clients */
-  clients: RedisClientInput[];
+  clients: TClient[];
   /** Default lock options */
   defaultLockOptions?: Partial<LockOptions>;
   /** Circuit breaker configuration */
@@ -308,7 +323,11 @@ export interface CachedLockInfo {
  * Prevents strategies from depending on the concrete RedlockToolkit class
  * and accessing private members via bracket notation.
  */
-export interface ILockToolkit {
+/**
+ * The toolkit as its strategies see it. `TClient` is what the public client accessors return; inside the
+ * library every client, node-redis adapters included, offers the ioredis-shaped surface of `RedisClient`.
+ */
+export interface ILockToolkit<TClient = RedisClient> {
   /** Default lock options */
   readonly defaultOptions: Required<LockOptions>;
   /** Active locks map */
@@ -392,11 +411,11 @@ export interface ILockToolkit {
   /** Pub/sub waiter (null if not enabled) */
   readonly pubSubWaiter: import("../pubsub/pubsub-waiter").PubSubWaiter | null;
   /** Get a single Redis client for non-consensus read operations */
-  getClientForRead(): RedisClient;
+  getClientForRead(): TClient;
   /** All Redis clients (nodes), in configuration order */
-  getClients(): readonly RedisClient[];
+  getClients(): readonly TClient[];
   /** Stable node id (`host:port`) of a client */
-  getClientId(client: RedisClient): string;
+  getClientId(client: RedisClient | TClient): string;
 }
 
 /**

@@ -44,7 +44,7 @@ import {
   isNodeRedisCluster,
   type NodeRedisClientLike,
 } from "./adapters/node-redis";
-import type { RedisClientInput } from "./core/types";
+import type { RedisClientInput, ToolkitClient } from "./core/types";
 import {
   DEFAULT_AUTO_EXTEND_RATIO,
   assertValidAutoExtendRatio,
@@ -110,7 +110,15 @@ import {
 /**
  * Main RedlockToolkit class implementing advanced distributed locking
  */
-export class RedlockToolkit extends EventEmitter implements ILockToolkit {
+/**
+ * `TClient` is inferred from `clients`: ioredis clients keep their type in `getClients()`, node-redis clients
+ * come back as their `NodeRedisAdapter`. A bare `RedlockToolkit` annotation means an ioredis toolkit, as in
+ * 1.2.0; `RedlockToolkit<RedisClientInput>` accepts either kind.
+ */
+export class RedlockToolkit<TClient extends RedisClientInput = RedisClient>
+  extends EventEmitter
+  implements ILockToolkit<ToolkitClient<TClient>>
+{
   private readonly clients: RedisClient[];
   /** `pubSub.subscriberClients`, with node-redis clients wrapped */
   private readonly subscriberClients?: RedisClient[];
@@ -134,7 +142,7 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
   private readonly countDownLatchStrategy: CountDownLatchStrategy;
   readonly activeSemaphores = new Map<string, SemaphorePermit>();
 
-  constructor(config: RedlockToolkitConfig) {
+  constructor(config: RedlockToolkitConfig<TClient>) {
     super();
 
     this.validateConfig(config);
@@ -145,9 +153,9 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
     this.logger = LoggerFactory.create(config.logger);
     this.consensusManager = new ConsensusManager(this.logger);
     this.cacheManager = new CacheManager();
-    this.pessimisticStrategy = new PessimisticLockStrategy(this);
-    this.optimisticStrategy = new OptimisticLockStrategy(this);
-    this.hybridStrategy = new HybridLockStrategy(this);
+    this.pessimisticStrategy = new PessimisticLockStrategy(this.internal);
+    this.optimisticStrategy = new OptimisticLockStrategy(this.internal);
+    this.hybridStrategy = new HybridLockStrategy(this.internal);
 
     this.config = {
       clients: this.clients,
@@ -192,9 +200,9 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
       );
     }
 
-    this.semaphoreStrategy = new SemaphoreStrategy(this);
+    this.semaphoreStrategy = new SemaphoreStrategy(this.internal);
     this.countDownLatchStrategy = new CountDownLatchStrategy(
-      this,
+      this.internal,
       this.pubSubManager,
       this.config.keyPrefix as string,
     );
@@ -371,23 +379,32 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
   /**
    * Generate unique client identifier
    */
-  public getClientId(client: RedisClient): string {
-    const options = client.options as any;
+  public getClientId(client: RedisClient | NodeRedisAdapter): string {
+    const options = (client as { options?: { host?: string; port?: number } })
+      .options;
     return `${options?.host || "localhost"}:${options?.port || 6379}`;
   }
 
   /**
    * Get a single Redis client for non-consensus read operations
    */
-  public getClientForRead(): RedisClient {
-    return this.clients[0];
+  public getClientForRead(): ToolkitClient<TClient> {
+    return this.clients[0] as unknown as ToolkitClient<TClient>;
   }
 
   /**
    * All Redis clients (nodes), in configuration order
    */
-  public getClients(): readonly RedisClient[] {
-    return this.clients;
+  public getClients(): readonly ToolkitClient<TClient>[] {
+    return this.clients as unknown as readonly ToolkitClient<TClient>[];
+  }
+
+  /**
+   * This toolkit as its strategies use it: every client, node-redis adapters included, offers the
+   * ioredis-shaped surface of `RedisClient` inside the library.
+   */
+  private get internal(): ILockToolkit {
+    return this as unknown as ILockToolkit;
   }
 
   /**

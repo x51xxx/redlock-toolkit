@@ -46,7 +46,7 @@ await toolkit.shutdown(); // closes the connections the adapter opened; your cli
 ```
 
 - Pub/Sub waiting and latches run on a dedicated connection the adapter duplicates and opens on first use; `shutdown()` closes it and never touches your client.
-- `getClients()` returns the adapters for node-redis clients (the original is on `adapter.client`).
+- `getClients()` / `getClientForRead()` return the adapters for node-redis clients (the original is on `adapter.client`), and their types say so: `RedlockToolkit` is generic over the client type it was built with, so `getClients()[0]` is a `NodeRedisAdapter` for node-redis and stays the ioredis type for ioredis. A bare `RedlockToolkit` annotation still means an ioredis toolkit; use `RedlockToolkit<RedisClientInput>` for one that may hold either.
 - node-redis cluster clients (`createCluster()`) are rejected with `ConfigurationError`; use standalone clients, or an ioredis `Cluster` with hash-tagged resource names.
 - Replies are read as RESP2, the node-redis default.
 

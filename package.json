@@ -20,6 +20,7 @@
     "test:coverage": "vitest run --coverage",
     "test:ui": "vitest --ui",
     "test:examples": "vitest run --config examples/systems/vitest.config.ts",
+    "test:types": "tsc -p tsconfig.typetest.json",
     "lint": "eslint src/**/*.ts",
     "lint:fix": "eslint src/**/*.ts --fix",
     "format": "prettier --write src/**/*.ts",

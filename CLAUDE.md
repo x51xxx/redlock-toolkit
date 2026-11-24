@@ -31,6 +31,12 @@ pnpm vitest run tests/circuit-breaker.test.ts
 pnpm vitest run -t "should acquire lock"
 ```
 
+### Type-level tests
+```bash
+pnpm run test:types   # tsc over tests/types/: client accessor types for ioredis, node-redis 4-6, mixed, any
+```
+`ToolkitClient<T>` must not special-case `any` (`0 extends 1 & T`): that makes `TClient` invariant and breaks `const t: RedlockToolkit = new RedlockToolkit({ clients: [new Redis()] })`.
+
 ### Client switch for the real-server suites
 ```bash
 REDLOCK_TEST_CLIENT=redis4 pnpm vitest run tests/real-redis.test.ts   # ioredis (default) | redis | redis5 | redis4 | mock

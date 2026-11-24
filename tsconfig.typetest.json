@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "noEmit": true, "skipLibCheck": true, "noUnusedLocals": false },
+  "include": ["tests/types/**/*.ts"]
+}
