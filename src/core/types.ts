@@ -22,8 +22,16 @@ export interface LockOptions {
   retryJitter?: number;
   /** Clock drift factor for Redlock algorithm */
   driftFactor?: number;
-  /** Threshold for automatic lock extension in milliseconds */
+  /**
+   * using(): extend when this many milliseconds are left before expiration (default 500). 0 disables
+   * auto-extension. The timer fires at the larger of this and `autoExtendRatio × ttl`.
+   */
   autoExtendThreshold?: number;
+  /**
+   * using(): extend when this share of the TTL is left (default 0.2, so after ~80% of the TTL). 0 keeps only
+   * `autoExtendThreshold`, the 1.2.0 behaviour.
+   */
+  autoExtendRatio?: number;
   /** Custom lock identifier */
   identifier?: string;
   /**
@@ -402,8 +410,10 @@ export interface SemaphoreOptions {
   retryJitter?: number;
   /** Clock drift factor */
   driftFactor?: number;
-  /** Threshold for automatic permit extension in milliseconds */
+  /** using(): extend when this many milliseconds are left (default 500); 0 disables auto-extension */
   autoExtendThreshold?: number;
+  /** using(): extend when this share of the TTL is left (default 0.2); 0 keeps only `autoExtendThreshold` */
+  autoExtendRatio?: number;
   /** Custom permit identifier */
   identifier?: string;
 }

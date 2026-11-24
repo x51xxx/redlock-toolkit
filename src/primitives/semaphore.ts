@@ -20,6 +20,7 @@ export interface SemaphorePermitManager {
 export interface RequiredSemaphoreInternalOptions {
   ttl: number;
   autoExtendThreshold: number;
+  autoExtendRatio?: number;
   /** Slot index when the semaphore runs in `slots` mode */
   slot?: number;
 }
@@ -124,7 +125,11 @@ export class SemaphorePermit {
   /** Auto-extending execution context */
   async using<T>(
     routine: (signal: LockSignal) => Promise<T>,
-    options?: { ttl?: number; autoExtendThreshold?: number },
+    options?: {
+      ttl?: number;
+      autoExtendThreshold?: number;
+      autoExtendRatio?: number;
+    },
   ): Promise<T> {
     if (this._released) {
       throw new PermitExtensionError(this.resource, this.identifier, {
@@ -139,6 +144,7 @@ export class SemaphorePermit {
     this.autoExtensionManager = new AutoExtensionManager({
       ttl: extensionTtl,
       autoExtendThreshold,
+      autoExtendRatio: options?.autoExtendRatio ?? this.options.autoExtendRatio,
       expiration: this._expiration,
       isValid: () => this.isValid,
       extend: async (ttl) => {

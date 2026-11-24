@@ -20,6 +20,7 @@ import {
 } from "../core/errors";
 import { SCRIPTS } from "../utils/scripts";
 import { validUntil } from "../utils/validity";
+import { DEFAULT_AUTO_EXTEND_RATIO } from "../utils/auto-extension-manager";
 import { SemaphorePermit } from "../primitives/semaphore";
 
 const DEFAULT_SEMAPHORE_OPTIONS = {
@@ -29,6 +30,7 @@ const DEFAULT_SEMAPHORE_OPTIONS = {
   retryJitter: 100,
   driftFactor: 0.01,
   autoExtendThreshold: 500,
+  autoExtendRatio: DEFAULT_AUTO_EXTEND_RATIO,
 };
 
 export class SemaphoreStrategy {
@@ -153,7 +155,11 @@ export class SemaphoreStrategy {
         extend: async (permit, ttl) => this.extend(permit, ttl),
         release: async (permit) => this.release(permit),
       },
-      { ttl: opts.ttl, autoExtendThreshold: opts.autoExtendThreshold },
+      {
+        ttl: opts.ttl,
+        autoExtendThreshold: opts.autoExtendThreshold,
+        autoExtendRatio: opts.autoExtendRatio,
+      },
     );
 
     return permit;
@@ -406,6 +412,7 @@ export class SemaphoreStrategy {
           {
             ttl: opts.ttl,
             autoExtendThreshold: opts.autoExtendThreshold,
+            autoExtendRatio: opts.autoExtendRatio,
             slot,
           },
         );
@@ -439,6 +446,7 @@ export class SemaphoreStrategy {
           {
             ttl: opts.ttl,
             autoExtendThreshold: opts.autoExtendThreshold,
+            autoExtendRatio: opts.autoExtendRatio,
             slot: reconciled,
           },
         );

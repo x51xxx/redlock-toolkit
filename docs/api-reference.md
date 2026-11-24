@@ -684,7 +684,8 @@ interface LockOptions {
   retryDelay?: number;             // Delay between retries (ms), default 200
   retryJitter?: number;            // Random jitter (ms), default 100
   driftFactor?: number;            // Clock drift factor, default 0.01
-  autoExtendThreshold?: number;    // Auto-extension threshold (ms), default 500
+  autoExtendThreshold?: number;    // Extend this many ms before expiration, default 500; 0 disables
+  autoExtendRatio?: number;        // ...or when this share of the TTL is left, whichever is earlier; default 0.2 (since 1.3.0)
   splitRetries?: number;           // Quick retries of split-vote rounds, default 2 (since 1.2.0)
   identifier?: string;             // Custom lock identifier
 }
@@ -747,7 +748,8 @@ interface SemaphoreOptions {
   retryDelay?: number;            // Retry delay (ms), default 200
   retryJitter?: number;           // Retry jitter (ms), default 100
   driftFactor?: number;           // Clock drift factor, default 0.01
-  autoExtendThreshold?: number;   // Auto-extend threshold (ms), default 500
+  autoExtendThreshold?: number;   // Extend this many ms before expiration, default 500; 0 disables
+  autoExtendRatio?: number;       // ...or when this share of the TTL is left, default 0.2 (since 1.3.0)
   identifier?: string;            // Custom permit identifier
 }
 ```

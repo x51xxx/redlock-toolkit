@@ -38,6 +38,7 @@ import { CircuitBreakerManager } from "./patterns/circuit-breaker";
 import { MetricsCollector } from "./utils/metrics";
 import { SCRIPTS, LuaScript } from "./utils/scripts";
 import { validUntil } from "./utils/validity";
+import { DEFAULT_AUTO_EXTEND_RATIO } from "./utils/auto-extension-manager";
 
 import { Logger, LoggerFactory } from "./core/logger";
 import { ConsensusManager } from "./utils/consensus-manager";
@@ -53,6 +54,7 @@ const DEFAULT_CONFIG = {
   retryJitter: 100,
   driftFactor: 0.01,
   autoExtendThreshold: 500,
+  autoExtendRatio: DEFAULT_AUTO_EXTEND_RATIO,
   splitRetries: 2,
   keyPrefix: "neolock",
   enableMetrics: true,
@@ -135,6 +137,9 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
       retryJitter: this.config.defaultLockOptions.retryJitter!,
       driftFactor: this.config.defaultLockOptions.driftFactor!,
       autoExtendThreshold: this.config.defaultLockOptions.autoExtendThreshold!,
+      autoExtendRatio:
+        this.config.defaultLockOptions.autoExtendRatio ??
+        DEFAULT_CONFIG.autoExtendRatio,
       splitRetries:
         this.config.defaultLockOptions.splitRetries ??
         DEFAULT_CONFIG.splitRetries,
@@ -232,6 +237,15 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
         "driftFactor",
         config.defaultLockOptions.driftFactor,
         "Must be between 0 and 1",
+      );
+    }
+
+    const ratio = config.defaultLockOptions?.autoExtendRatio;
+    if (ratio !== undefined && !(ratio >= 0 && ratio < 1)) {
+      throw new ConfigurationError(
+        "autoExtendRatio",
+        ratio,
+        "Must be at least 0 and less than 1",
       );
     }
 

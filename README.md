@@ -200,7 +200,8 @@ interface RedlockToolkitConfig {
     retryDelay?: number;             // Default: 200ms
     retryJitter?: number;            // Default: 100ms
     driftFactor?: number;            // Default: 0.01 (1%)
-    autoExtendThreshold?: number;    // Default: 500ms
+    autoExtendThreshold?: number;    // Default: 500ms before expiration; 0 disables
+    autoExtendRatio?: number;        // Default: 0.2 — extend when 20% of the TTL is left, if that is earlier
   };
   circuitBreaker?: CircuitBreakerOptions;
   pubSub?: { enabled: boolean; subscriberClients?: RedisClient[] };

@@ -140,7 +140,8 @@ return released  -- Return number of locks released
   retryCount: 0,                        // no retries by default (deterministic)
   retryDelay: 200,                      // 200ms between attempts
   retryJitter: 100,                     // +/-100ms random delay
-  autoExtendThreshold: 500              // auto-extension 500ms before expiration
+  autoExtendThreshold: 500,             // extend at least 500ms before expiration (0 disables)
+  autoExtendRatio: 0.2                  // ...or when 20% of the TTL is left, whichever is earlier
 }
 ```
 
@@ -223,7 +224,7 @@ await toolkit.using([senderId, recipientId], async (signal) => {
 - Automatically extends the lock until the routine completes
 - Uses `LockSignal` to notify about problems (check `signal.aborted`)
 - Uses recursive `setTimeout` (not `setInterval`) to prevent request accumulation
-- Triggers extension when `remainingTTL <= autoExtendThreshold`
+- Triggers extension when `remainingTTL <= max(autoExtendThreshold, autoExtendRatio × ttl)`. With the defaults a 30 s lock is extended after ~24 s, leaving 6 s for a slow node or a GC pause; `autoExtendRatio: 0` restores the 1.2.0 timing (500 ms before expiration). `autoExtendThreshold: 0` disables auto-extension
 
 ## Error Handling
 

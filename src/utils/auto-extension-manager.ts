@@ -6,11 +6,35 @@
 import { EventEmitter } from "events";
 import { LockExpiredError } from "../core/errors";
 
+/** Default share of the TTL left when auto-extension fires (20%: extend after ~80% of the TTL). */
+export const DEFAULT_AUTO_EXTEND_RATIO = 0.2;
+
+/**
+ * Milliseconds before expiration at which auto-extension fires.
+ *
+ * `threshold <= 0` disables auto-extension (returns 0). Otherwise the larger of the absolute threshold and
+ * `ratio × ttl`, where the ratio part is capped at `ttl - 100` so a short TTL still gets a timer.
+ */
+export function effectiveAutoExtendThreshold(
+  threshold: number,
+  ratio: number,
+  ttl: number,
+): number {
+  if (threshold <= 0) return 0;
+  const proportional = Math.min(Math.round(ratio * ttl), ttl - 100);
+  return Math.max(threshold, proportional);
+}
+
 export interface AutoExtensionConfig {
   /** Time-to-live for the lock in milliseconds */
   ttl: number;
-  /** Threshold in milliseconds before expiration to trigger extension */
+  /** Threshold in milliseconds before expiration to trigger extension; 0 disables auto-extension */
   autoExtendThreshold: number;
+  /**
+   * Share of the TTL left at which to extend (default 0.2). The timer fires at the larger of this and
+   * `autoExtendThreshold`; 0 keeps only the absolute threshold.
+   */
+  autoExtendRatio?: number;
   /** Current expiration timestamp */
   expiration: number;
   /** Whether the lock is still valid */
@@ -83,8 +107,16 @@ export class AutoExtensionManager {
   private _extensions = 0;
   private _stopped = false;
 
+  /** Effective milliseconds before expiration at which to extend */
+  private readonly threshold: number;
+
   constructor(private config: AutoExtensionConfig) {
     this._expiration = config.expiration;
+    this.threshold = effectiveAutoExtendThreshold(
+      config.autoExtendThreshold,
+      config.autoExtendRatio ?? DEFAULT_AUTO_EXTEND_RATIO,
+      config.ttl,
+    );
   }
 
   /**
@@ -119,7 +151,7 @@ export class AutoExtensionManager {
     this._stopped = false;
     this.signal = new AutoExtensionSignalImpl(this._expiration);
 
-    if (this.config.autoExtendThreshold > 0) {
+    if (this.threshold > 0) {
       this.scheduleNextExtension();
     }
     // Armed regardless of the threshold: the signal must report a lost lock
@@ -171,8 +203,7 @@ export class AutoExtensionManager {
   private scheduleNextExtension(): void {
     if (this._stopped) return;
 
-    const timeUntilExtension =
-      this.timeToExpiration - this.config.autoExtendThreshold;
+    const timeUntilExtension = this.timeToExpiration - this.threshold;
     const delay = Math.max(0, timeUntilExtension);
 
     this.extensionTimer = setTimeout(() => {

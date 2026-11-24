@@ -214,6 +214,7 @@ export class Lock {
     this.autoExtensionManager = new AutoExtensionManager({
       ttl: extensionTtl,
       autoExtendThreshold,
+      autoExtendRatio: options?.autoExtendRatio ?? this.options.autoExtendRatio,
       expiration: this._expiration,
       isValid: () => !this._released && !this.isExpired,
       isReleased: () => this._released || this._releasePromise !== null,
