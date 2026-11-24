@@ -40,7 +40,7 @@ The quorum is always a majority; it cannot be configured lower.
 ## When a lost lock is noticed
 
 - **With `using()`**, the lock is extended while the routine runs. The extension fires when `max(autoExtendThreshold, autoExtendRatio × ttl)` is left: by default 500 ms or 20% of the TTL, whichever is earlier, so a 30 s lock is extended after about 24 s. An extension needs a quorum, like the acquisition.
-- If an extension round fails only for transport reasons (nodes timed out, threw connection errors or have an open circuit breaker, and none said the token is gone), it is retried 50–500 ms apart while the lock is still valid.
+- If an extension round fails only for transport reasons (nodes timed out, threw connection errors or have an open circuit breaker, and none said the token is gone), it is retried 50–500 ms apart, but only while more than `autoExtendThreshold` of validity would remain. When failures persist, the signal is aborted at least `autoExtendThreshold` before expiry, which is the time your routine has to stop.
 - Otherwise the signal passed to the routine is aborted and `signal.error` says why: `LockExtensionError` when a node no longer holds the token or the extension failed for good, `LockExpiredError` when the validity window closed first.
 - A watchdog aborts the signal when the validity window closes without a successful extension, even if the extension request is still in flight or the timer fired late after an event-loop stall. Releasing the lock on purpose inside the routine does not abort the signal.
 - Before the extension runs, a lost lock goes unnoticed for up to `ttl − threshold`.

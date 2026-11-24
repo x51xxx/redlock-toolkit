@@ -56,9 +56,9 @@ export interface AutoExtensionConfig {
   isTransientFailure?: (error: Error) => boolean;
 }
 
-/** Delay before retrying a transiently failed extension: a quarter of what is left, 50–500 ms. */
-function extensionRetryDelay(timeToExpiration: number): number {
-  return Math.min(500, Math.max(50, Math.floor(timeToExpiration / 4)));
+/** Delay before retrying a transiently failed extension: a quarter of the spare time, 50–500 ms. */
+function extensionRetryDelay(spare: number): number {
+  return Math.min(500, Math.max(50, Math.floor(spare / 4)));
 }
 
 export interface AutoExtensionSignal extends EventEmitter {
@@ -326,14 +326,17 @@ export class AutoExtensionManager {
   }
 
   /**
-   * Schedule another extension attempt after a transient failure, if the lock is still valid long enough
-   * for it. The expiry watchdog stays armed, so the signal is aborted if validity runs out first.
+   * Schedule another extension attempt after a transient failure while more than `autoExtendThreshold` of
+   * validity would remain after the delay; otherwise give up and abort. The expiry watchdog stays armed.
    */
   private retryIfTransient(error: Error): boolean {
     if (!this.config.isTransientFailure?.(error)) return false;
     if (!this.signal || this.signal.aborted) return false;
-    const delay = extensionRetryDelay(this.timeToExpiration);
-    if (this.timeToExpiration <= delay) return false;
+    // Retries only spend the time above the absolute autoExtendThreshold: the signal is still aborted at
+    // least that long before expiration, so the routine keeps the same time to stop as in 1.2.0.
+    const spare = this.timeToExpiration - this.config.autoExtendThreshold;
+    const delay = extensionRetryDelay(spare);
+    if (spare <= delay) return false;
     this.extensionTimer = setTimeout(() => {
       this.extensionTimer = undefined;
       if (this._stopped) return;

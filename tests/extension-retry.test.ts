@@ -20,11 +20,13 @@ describe('auto-extension retries', () => {
     toolkit = undefined;
   });
 
+  // ttl 3000 with the default ratio: extension starts 600 ms before expiry, and retries may use the time
+  // above autoExtendThreshold (100 ms)
   function setup(extendBehaviour: (call: number) => Promise<unknown>) {
     const clients = createMockRedisClients(3);
     toolkit = new RedlockToolkit(
       createTestRedlockToolkitConfig(clients, {
-        defaultLockOptions: { ttl: 1000, autoExtendThreshold: 500, retryCount: 0 },
+        defaultLockOptions: { ttl: 3000, autoExtendThreshold: 100, retryCount: 0 },
       }),
     );
     let round = 0;
@@ -43,7 +45,7 @@ describe('auto-extension retries', () => {
     );
 
     const seen = await toolkit!.using('transient', async (signal) => {
-      await sleep(900);
+      await sleep(2700);
       return { aborted: signal.aborted, error: signal.error };
     });
 
@@ -55,7 +57,7 @@ describe('auto-extension retries', () => {
     const { extendRounds } = setup(() => Promise.resolve(0));
 
     const seen = await toolkit!.using('lost', async (signal) => {
-      await sleep(700);
+      await sleep(2600);
       return { aborted: signal.aborted, error: signal.error };
     });
 
@@ -64,15 +66,19 @@ describe('auto-extension retries', () => {
     expect(extendRounds()).toBe(1);
   });
 
-  it('still aborts when transient failures last until the lock expires', async () => {
+  it('gives up at least autoExtendThreshold before expiry when failures persist', async () => {
     setup(() => Promise.reject(new Error('connect ETIMEDOUT')));
 
     const seen = await toolkit!.using('down', async (signal) => {
-      await sleep(1100);
-      return { aborted: signal.aborted, name: signal.error?.name };
+      const abortedAt = await new Promise<number>((resolve) =>
+        signal.addEventListener('abort', () => resolve(Date.now())),
+      );
+      return { left: signal.expiration - abortedAt, error: signal.error };
     });
 
-    expect(seen.aborted).toBe(true);
+    // Aborted with the extension error, not by the expiry watchdog, and with >= 100 ms still to go
+    expect(seen.error).toBeInstanceOf(LockExtensionError);
+    expect(seen.left).toBeGreaterThanOrEqual(100);
   });
 });
 
