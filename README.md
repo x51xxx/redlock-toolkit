@@ -59,7 +59,7 @@ The toolkit runs on [Valkey](https://valkey.io/) unchanged: connect an ioredis c
 | Server | Tested versions | Notes |
 |--------|-----------------|-------|
 | Redis  | requires 3.2+; 8.10 tested | |
-| Valkey | 8.1, 9.2 | Real-server suites on one node; example systems on three Valkey 9.2 nodes. Valkey 7.2, Valkey Cluster and the iovalkey client are not tested; Valkey GLIDE is not supported (ioredis API only). |
+| Valkey | 8.1, 9.2 | Real-server suites on one node; example systems on three Valkey 9.2 nodes. Valkey 7.2, Valkey Cluster and the iovalkey client are not tested; Valkey GLIDE is not supported (ioredis or node-redis only). |
 
 See [Valkey](docs/valkey.md) for the test results, how to run the suites against Valkey, and server settings.
 

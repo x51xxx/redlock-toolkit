@@ -24,15 +24,18 @@ Redis and Valkey nodes can be mixed in one Redlock set: the example systems also
 
 ## What has been tested
 
-All runs used ioredis 5 and the default (non-cluster) server configuration.
+Runs on the 1.3.0 branch, default (non-cluster) server configuration:
 
-| Server        | Version | Suites                                                            | Result            |
-|---------------|---------|-------------------------------------------------------------------|-------------------|
-| Valkey        | 9.2.0   | Real-server suites, one node                                      | 123 / 123 passed  |
-| Valkey        | 8.1.12  | Real-server suites, one node                                      | 123 / 123 passed  |
-| Valkey        | 9.2.0   | Example systems (`pnpm run test:examples`), three nodes + Postgres | 155 / 155 passed  |
-| Valkey + Redis | 9.2.0 ×2, Redis 8.10.2 ×1 | Example systems, mixed Redlock set + Postgres        | 155 / 155 passed  |
-| Redis         | 8.10.2  | Real-server suites, one node (baseline)                           | 123 / 123 passed  |
+| Server         | Version | Client | Suites | Result |
+|----------------|---------|--------|--------|--------|
+| Valkey         | 9.2.0   | ioredis 5 | Real-server suites + node-redis adapter tests, one node | 141 / 141 passed* |
+| Valkey         | 8.1.12  | ioredis 5 | Real-server suites + node-redis adapter tests, one node | 141 / 141 passed |
+| Valkey         | 9.2.0, 8.1.12 | node-redis 6 | `real-redis` and `real-redis-semaphore-latch` suites (`REDLOCK_TEST_CLIENT=redis`) | 67 / 67 passed on each |
+| Valkey         | 9.2.0   | ioredis 5 | Example systems (`pnpm run test:examples`), three nodes + Postgres | 155 / 155 passed* |
+
+\* With the machine under heavy load, statistical tests (split votes, the R4b slots scenario, the latch first-responder measurement) failed once and passed on every rerun; the same tests behave the same way on Redis.
+
+Measured earlier on the 1.2.0 code: the same real-server suites passed 123 / 123 on Valkey 9.2.0, Valkey 8.1.12 and Redis 8.10.2, and the example systems passed 155 / 155 on a mixed Redlock set of two Valkey 9.2 nodes and one Redis 8.10.2 node.
 
 The real-server suites are `tests/real-redis.test.ts`, `tests/real-redis-semaphore-latch.test.ts`, `tests/audit-2026-11-regression.test.ts`, `tests/contention-and-slots.test.ts`, `tests/preload-breaker.test.ts` and `tests/redlock-compat-exclusivity.test.ts`. They cover the mutex, auto-extension and the lost-lock signal, the semaphore (counter and slots modes), the CountDownLatch, optimistic locking, Pub/Sub waiting, script preloading with the EVALSHA → EVAL fallback, and mutual exclusion of contended `acquire()` / `using()` calls, including the `acquireRedlock()` / `usingRedlock()` shims. Valkey's command statistics confirm the runs reached it, and the error counters matched the Redis baseline: 18 rejected `SCRIPT LOAD` and 12 failed `EVALSHA` calls on every server.
 
@@ -42,7 +45,7 @@ Not tested yet:
 
 - **Valkey 7.2.** It is Redis 7.2.4 under a new name and should behave the same, but no run covers it.
 - **Valkey Cluster.** The same rules apply as for Redis Cluster: every resource name needs a hash tag such as `{order:42}`, because the Lua scripts take several keys and derive `<key>:version` and `<key>:value`. See [Redis Cluster Considerations](./redlock-algorithm.md#redis-cluster-considerations).
-- **Other clients.** The toolkit is built and typed for ioredis. Valkey GLIDE has a different API and does not fit; iovalkey, an ioredis fork, is untested.
+- **Other clients.** ioredis and node-redis are supported. Valkey GLIDE has a different API and is not supported; iovalkey, an ioredis fork, is untested.
 
 ## Running the tests against Valkey
 
