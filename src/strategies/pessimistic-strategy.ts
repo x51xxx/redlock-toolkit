@@ -94,7 +94,7 @@ export class PessimisticLockStrategy {
             validityMs: Math.round(validity),
           });
         }
-        expiration = Date.now() + validity;
+        expiration = Math.floor(Date.now() + validity);
         acquired = true;
       } catch (error) {
         lastError = this.describeFailure(error as Error, resources);

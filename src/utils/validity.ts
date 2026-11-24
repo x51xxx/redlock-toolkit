@@ -21,11 +21,17 @@ export function remainingValidity(
   return ttl - (performance.now() - startedAt) - clockDrift(ttl, driftFactor);
 }
 
-/** Wall-clock expiration (ms since epoch) for a grant whose request was sent at `startedAt` (a `performance.now()` value). */
+/**
+ * Wall-clock expiration (whole ms since epoch) for a grant whose request was sent at `startedAt` (a
+ * `performance.now()` value). Rounded down: never later than the real validity, and a whole number like
+ * `Date.now()`, so a timer set for `expiration - Date.now()` does not wake a fraction of a ms early.
+ */
 export function validUntil(
   startedAt: number,
   ttl: number,
   driftFactor: number,
 ): number {
-  return Date.now() + remainingValidity(startedAt, ttl, driftFactor);
+  return Math.floor(
+    Date.now() + remainingValidity(startedAt, ttl, driftFactor),
+  );
 }

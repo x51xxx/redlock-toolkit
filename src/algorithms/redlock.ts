@@ -287,7 +287,7 @@ export class InternalRedlock extends EventEmitter {
         resources: lock.resources,
         value: lock.value,
         ttl,
-        validity: Date.now() + validity,
+        validity: Math.floor(Date.now() + validity),
       });
     }
 
@@ -395,7 +395,7 @@ export class InternalRedlock extends EventEmitter {
         resources,
         value,
         ttl,
-        validity: Date.now() + validity,
+        validity: Math.floor(Date.now() + validity),
       };
     }
 
