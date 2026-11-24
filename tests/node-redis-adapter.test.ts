@@ -4,14 +4,16 @@
  * specific to the adapter.
  */
 
-import { describe, it, expect, beforeAll, afterEach } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import RedlockToolkit, { NodeRedisAdapter, isNodeRedisClient } from '../src/index';
 import { ConfigurationError } from '../src/core/errors';
 import { isRedisAvailable, createRedisClient, sleep } from './real-redis-setup';
 
 const HOST = process.env.REDLOCK_TEST_REDIS_HOST ?? 'localhost';
 const PORT = Number(process.env.REDLOCK_TEST_REDIS_PORT) || 6379;
-const DB = 13;
+/** DB 3 is used by no other test file; keys carry a random prefix, so nothing is flushed */
+const DB = 3;
+const RUN = Math.random().toString(36).slice(2, 8);
 
 interface NodeClient {
   connect(): Promise<unknown>;
@@ -45,7 +47,7 @@ describe.skipIf(!available).each(['redis', 'redis5', 'redis4'])('node-redis adap
   function toolkit(clients: NodeClient[], extra: object = {}): RedlockToolkit {
     const t = new RedlockToolkit({
       clients: clients as never,
-      keyPrefix: `nr-${pkg}`,
+      keyPrefix: `nr-${RUN}-${pkg}`,
       defaultLockOptions: { ttl: 2000, retryCount: 0 },
       ...extra,
     });
@@ -58,10 +60,6 @@ describe.skipIf(!available).each(['redis', 'redis5', 'redis4'])('node-redis adap
     const list = (await raw.client('LIST')) as string;
     return list.trim().split('\n').filter((line) => line.includes(` db=${DB} `)).length;
   }
-
-  beforeAll(async () => {
-    await raw.flushdb();
-  });
 
   afterEach(async () => {
     await Promise.all(toolkits.splice(0).map((t) => t.shutdown()));
@@ -80,10 +78,10 @@ describe.skipIf(!available).each(['redis', 'redis5', 'redis4'])('node-redis adap
     expect(t.getClientId(t.getClients()[0])).toBe(`${HOST}:${PORT}`);
 
     const lock = await t.acquire('basic');
-    expect(await raw.get(`nr-${pkg}:basic`)).toBe(lock.identifier);
+    expect(await raw.get(`nr-${RUN}-${pkg}:basic`)).toBe(lock.identifier);
     await expect(t.acquire('basic')).rejects.toMatchObject({ name: 'ResourceLockedError' });
     await lock.release();
-    expect(await raw.get(`nr-${pkg}:basic`)).toBeNull();
+    expect(await raw.get(`nr-${RUN}-${pkg}:basic`)).toBeNull();
   });
 
   it('falls back to EVAL after the script cache is flushed', async () => {
@@ -91,7 +89,7 @@ describe.skipIf(!available).each(['redis', 'redis5', 'redis4'])('node-redis adap
     await (await t.acquire('flush')).release();
     await raw.script('FLUSH');
     const lock = await t.acquire('flush');
-    expect(await raw.get(`nr-${pkg}:flush`)).toBe(lock.identifier);
+    expect(await raw.get(`nr-${RUN}-${pkg}:flush`)).toBe(lock.identifier);
     await lock.release();
   });
 

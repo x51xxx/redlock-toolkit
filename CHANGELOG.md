@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Counter-mode semaphore permits were dated from when the quorum's reply arrived, not from when the request was sent, so their `expiration` overstated validity by the length of the round. They are now dated from the send, like locks.
 - Removed an empty `Stability verification sweeps` placeholder from the acquire path.
 
+### Tests
+
+- `tests/ported/`: integration tests ported from redlock-universal (MIT) with their scenarios, timings and assertions kept: replies delayed past the validity time through a TCP proxy (single node, three nodes, multi-key), cleanup after a timed-out attempt with an empty script cache (ioredis and node-redis), real processes contending for a lock and one crashing while holding it, and `using()` losing or keeping its extension quorum. One known difference is kept as an expected failure: a timed-out `acquire()` returns after about two command timeouts, because it awaits the cleanup of its round before a retry may reuse the token.
+
 ### Documentation
 
 - New `docs/safety.md`: what a lock guarantees and when two clients can hold it (process pauses, clock jumps, failover, restarts, eviction), the assumptions behind the Redlock quorum, how fast `using()` notices a lost lock, semaphore and latch caveats, efficiency versus correctness, how to protect the resource itself, and a server checklist. Linked from the README.
