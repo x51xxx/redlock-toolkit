@@ -87,6 +87,7 @@ import RedlockToolkit from '@trishchuk/redlock-toolkit';
 - Exports `RedlockToolkit` as default and named export
 - Exports error classes and types
 - Does NOT export internal Redlock implementations
+- `package.json` still maps the deep imports `./algorithms/redlock` and `./algorithms/optimistic-redlock` to `src/deprecated/*`, which re-export the internals and emit a one-time `DeprecationWarning` (`REDLOCK_TOOLKIT_DEEP_IMPORT`). Deprecated in 1.3.0; remove both entries and `src/deprecated/` in 2.0.0
 
 ### Key Architectural Decisions
 

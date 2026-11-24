@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `autoExtendRatio` lock and semaphore option (default `0.2`). `using()` now extends when `max(autoExtendThreshold, autoExtendRatio × ttl)` is left, so a 30 s lock is extended after ~24 s instead of 500 ms before it expires. The old margin left too little room for a slow node, a GC pause or a command timeout. `autoExtendRatio: 0` restores the 1.2.0 timing; `autoExtendThreshold: 0` still disables auto-extension. TTLs up to 2.5 s are unaffected with the default threshold.
 
+### Deprecated
+
+- The deep imports `@trishchuk/redlock-toolkit/algorithms/redlock` and `@trishchuk/redlock-toolkit/algorithms/optimistic-redlock`. They expose internal classes (`InternalRedlock`, `OptimisticRedlock`) that the public API does not need, and they will be removed in 2.0.0. They still work, but loading one emits a one-time `DeprecationWarning` with code `REDLOCK_TOOLKIT_DEEP_IMPORT`. The package root never warns. Use `RedlockToolkit` (`acquire()`, `using()`, `acquireOptimistic()`, `updateOptimistic()`).
+
 ### Fixed
 
 - A lock whose quorum answered after its validity window (audit finding R9) now releases those grants on every node at once and retries while `retryCount` allows. Before, `acquire()` threw `LockTimeoutError` and left the keys to block other clients until their TTL. With no retries left it still throws `LockTimeoutError` with `context.reason: 'Lock would be expired due to clock drift'`, now without the leftover keys.

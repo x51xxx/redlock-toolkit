@@ -72,14 +72,12 @@
       "default": "./dist/index.js"
     },
     "./algorithms/redlock": {
-      "types": "./dist/algorithms/redlock.d.ts",
-      "require": "./dist/algorithms/redlock.js",
-      "import": "./dist/algorithms/redlock.js"
+      "types": "./dist/deprecated/redlock.d.ts",
+      "default": "./dist/deprecated/redlock.js"
     },
     "./algorithms/optimistic-redlock": {
-      "types": "./dist/algorithms/optimistic-redlock.d.ts",
-      "require": "./dist/algorithms/optimistic-redlock.js",
-      "import": "./dist/algorithms/optimistic-redlock.js"
+      "types": "./dist/deprecated/optimistic-redlock.d.ts",
+      "default": "./dist/deprecated/optimistic-redlock.js"
     },
     "./package.json": "./package.json"
   },
@@ -89,6 +87,12 @@
   },
   "typesVersions": {
     ">=4.5": {
+      "algorithms/redlock": [
+        "dist/deprecated/redlock.d.ts"
+      ],
+      "algorithms/optimistic-redlock": [
+        "dist/deprecated/optimistic-redlock.d.ts"
+      ],
       "*": [
         "dist/*"
       ]
