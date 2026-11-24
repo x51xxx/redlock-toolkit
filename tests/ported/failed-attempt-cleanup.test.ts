@@ -14,6 +14,7 @@ import { createClient } from 'redis';
 import { randomBytes } from 'node:crypto';
 import RedlockToolkit, { RedlockToolkitError } from '../../src/index';
 import type { RedisClientInput } from '../../src/core/types';
+import { SCRIPTS } from '../../src/utils/scripts';
 import { isRedisAvailable } from '../real-redis-setup';
 import { startReplyDelayProxy, type ReplyDelayProxy } from './reply-delay-proxy';
 
@@ -156,8 +157,10 @@ describe.skipIf(!available).each(Object.entries(CLIENTS))('%s attempt that times
     'removes the keys a timed-out %s attempt set, even with an empty script cache',
     async (_producer, produce) => {
       const holder = await timingOut(produce, generateTestKey('timed-out-attempt'));
-      // As after a restart or failover: the release script is not cached on the server
+      // As after a restart or failover: the release script is not cached on the server. The acquire
+      // script is loaded again, so the attempt runs and sets its keys
       await reader(NODE_DATABASES[0]).script('FLUSH');
+      await reader(NODE_DATABASES[0]).script('LOAD', SCRIPTS.acquire.source);
 
       await expect(holder.acquire()).rejects.toBeInstanceOf(RedlockToolkitError);
       await delay(SETTLE_MS);
@@ -170,7 +173,22 @@ describe.skipIf(!available).each(Object.entries(CLIENTS))('%s attempt that times
   );
 
   knownDifference(
-    'gives up after the command timeout without waiting for releases or leaving rejections',
+    'gives up after the command timeout without waiting for releases',
+    async () => {
+      const holder = await timingOut(PRODUCERS.Redlock!, generateTestKey('hung-release'));
+
+      const startedAt = performance.now();
+      await expect(holder.acquire()).rejects.toBeInstanceOf(RedlockToolkitError);
+      const elapsed = performance.now() - startedAt;
+
+      expect(elapsed).toBeLessThan(COMMAND_TIMEOUT_MS + TIMING_MARGIN_MS);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  // Split from the case above (ours), so this half is checked even while that one is an expected failure
+  it(
+    'leaves no unhandled rejections after giving up',
     async () => {
       const unhandled: unknown[] = [];
       const onUnhandled = (reason: unknown): void => {
@@ -179,16 +197,29 @@ describe.skipIf(!available).each(Object.entries(CLIENTS))('%s attempt that times
       process.on('unhandledRejection', onUnhandled);
       try {
         const holder = await timingOut(PRODUCERS.Redlock!, generateTestKey('hung-release'));
-
-        const startedAt = performance.now();
         await expect(holder.acquire()).rejects.toBeInstanceOf(RedlockToolkitError);
-        const elapsed = performance.now() - startedAt;
-
-        expect(elapsed).toBeLessThan(COMMAND_TIMEOUT_MS + TIMING_MARGIN_MS);
         await delay(LATE_REPLY_MS + COMMAND_TIMEOUT_MS);
         expect(unhandled).toEqual([]);
       } finally {
         process.off('unhandledRejection', onUnhandled);
+      }
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  // Ours: without the reload, the attempt's EVALSHA answers NOSCRIPT only after the client gave up. That late
+  // reply must not trigger the EVAL fallback, which would set the abandoned attempt's keys after its cleanup
+  it.each(Object.entries(PRODUCERS))(
+    'a late NOSCRIPT after a timed-out %s attempt does not set its keys afterwards',
+    async (_producer, produce) => {
+      const holder = await timingOut(produce, generateTestKey('late-noscript'));
+      await reader(NODE_DATABASES[0]).script('FLUSH');
+
+      await expect(holder.acquire()).rejects.toBeInstanceOf(RedlockToolkitError);
+      await delay(LATE_REPLY_MS + COMMAND_TIMEOUT_MS + SETTLE_MS);
+
+      for (const [db, key] of holder.locks) {
+        expect(await reader(db).get(key)).toBeNull();
       }
     },
     TEST_TIMEOUT_MS,

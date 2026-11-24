@@ -416,6 +416,11 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
   ): Promise<any> {
     const clientId = this.getClientId(client);
 
+    // Once the breaker has timed the call out, the caller has moved on (a failed round is already cleaned
+    // up). A NOSCRIPT reply that arrives after that must not trigger the EVAL fallback: it would write the
+    // abandoned attempt's keys after their cleanup and leave them until their TTL.
+    const giveUpAt =
+      performance.now() + (this.config.circuitBreaker.operationTimeout ?? 5000);
     try {
       return await this.circuitBreaker.execute(clientId, async () => {
         try {
@@ -431,6 +436,7 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
           const err = error as Error;
           // If script not found, load and execute
           if (err.message.includes("NOSCRIPT")) {
+            if (performance.now() >= giveUpAt) throw err;
             try {
               return await client.eval(
                 script.source,
