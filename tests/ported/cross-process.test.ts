@@ -61,6 +61,13 @@ async function main() {
       retryJitter: 0,
     },
   });
+  // Start barrier (ours): connect first, then wait for the parent's "go", so slow process start-up on a busy
+  // machine does not stagger the contenders
+  if (${JSON.stringify(operation)} !== 'crash') {
+    await Promise.all(clients.map((c) => c.ping()));
+    log('ready');
+    await new Promise((resolve) => process.stdin.once('data', resolve));
+  }
   try {
     if (${JSON.stringify(operation)} === 'acquire') {
       log('attempting_acquire');
@@ -102,10 +109,41 @@ main().catch((error) => { console.error(error); process.exit(1); });
 
 const children: ChildProcess[] = [];
 
+interface Worker {
+  ready: Promise<void>;
+  go(): void;
+  done: Promise<{ events: WorkerEvent[]; stderr: string; exitCode: number }>;
+}
+
+function startWorker(script: string): Worker {
+  const child = spawn(process.execPath, ['-e', script], { stdio: 'pipe' });
+  children.push(child);
+  let markReady: () => void = () => undefined;
+  const ready = new Promise<void>((resolve) => (markReady = resolve));
+  child.stdout?.on('data', (data) => {
+    if (data.toString().includes('"event":"ready"')) markReady();
+  });
+  const done = collect(child);
+  // end(), not write(): an open stdin would keep the worker alive after its scenario
+  return { ready, go: () => child.stdin?.end('go\n'), done };
+}
+
+/** Start every worker, wait until all are connected, then release them at once. */
+async function runTogether(scripts: string[]) {
+  const workers = scripts.map(startWorker);
+  await Promise.all(workers.map((w) => w.ready));
+  for (const w of workers) w.go();
+  return Promise.all(workers.map((w) => w.done));
+}
+
 function runWorker(script: string): Promise<{ events: WorkerEvent[]; stderr: string; exitCode: number }> {
+  const child = spawn(process.execPath, ['-e', script], { stdio: 'pipe' });
+  children.push(child);
+  return collect(child);
+}
+
+function collect(child: ChildProcess): Promise<{ events: WorkerEvent[]; stderr: string; exitCode: number }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['-e', script], { stdio: 'pipe' });
-    children.push(child);
     let stdout = '';
     let stderr = '';
     child.stdout?.on('data', (data) => (stdout += data.toString()));
@@ -122,7 +160,7 @@ function runWorker(script: string): Promise<{ events: WorkerEvent[]; stderr: str
             return null;
           }
         })
-        .filter((event): event is WorkerEvent => event !== null);
+        .filter((event): event is WorkerEvent => event !== null && event.event !== 'ready');
       resolve({ events, stderr, exitCode: code ?? 0 });
     });
   });
@@ -137,8 +175,8 @@ describe.skipIf(!available)('cross-process locking (3 nodes)', () => {
 
   it('should prevent simultaneous lock acquisition across processes', async () => {
     const testKey = generateTestKey('cross-process');
-    const results = await Promise.all(
-      Array.from({ length: maxProcesses }, (_, i) => runWorker(workerScript(testKey, i, 'acquire'))),
+    const results = await runTogether(
+      Array.from({ length: maxProcesses }, (_, i) => workerScript(testKey, i, 'acquire')),
     );
     const events = results.flatMap((r) => r.events);
 
@@ -152,8 +190,8 @@ describe.skipIf(!available)('cross-process locking (3 nodes)', () => {
   it('should handle multiple competing processes', async () => {
     const testKey = generateTestKey('cross-process');
     const numCompetitors = 5;
-    const results = await Promise.all(
-      Array.from({ length: numCompetitors }, (_, i) => runWorker(workerScript(testKey, i, 'compete'))),
+    const results = await runTogether(
+      Array.from({ length: numCompetitors }, (_, i) => workerScript(testKey, i, 'compete')),
     );
     const winners = results.filter((r) => r.events.some((e) => e.event === 'won_competition'));
     const losers = results.filter((r) => r.events.some((e) => e.event === 'lost_competition'));

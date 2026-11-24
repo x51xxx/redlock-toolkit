@@ -35,6 +35,9 @@ export async function startIsolatedRedis(): Promise<IsolatedRedis | undefined> {
     ['--port', String(port), '--bind', '127.0.0.1', '--save', '', '--appendonly', 'no'],
     { stdio: 'ignore' },
   );
+  // Never leave the server behind if the test process ends before stop() runs
+  const killOnExit = () => child.kill('SIGKILL');
+  process.once('exit', killOnExit);
   const probe = new Redis({ host: '127.0.0.1', port, lazyConnect: true, retryStrategy: () => null, maxRetriesPerRequest: 0 });
   probe.on('error', () => {});
   const deadline = Date.now() + 10_000;
@@ -55,6 +58,8 @@ export async function startIsolatedRedis(): Promise<IsolatedRedis | undefined> {
     host: '127.0.0.1',
     port,
     stop: async () => {
+      process.removeListener('exit', killOnExit);
+      if (child.exitCode !== null || child.signalCode !== null) return;
       child.kill('SIGKILL');
       await new Promise((r) => child.once('exit', r));
     },
