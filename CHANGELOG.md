@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- New `docs/safety.md`: what a lock guarantees and when two clients can hold it (process pauses, clock jumps, failover, restarts, eviction), the assumptions behind the Redlock quorum, how fast `using()` notices a lost lock, semaphore and latch caveats, efficiency versus correctness, how to protect the resource itself, and a server checklist. Linked from the README.
+
 - Valkey support: the real-server suites pass on Valkey 8.1.12 and 9.2.0 (123/123, same as on Redis 8.10), and the example systems pass on three Valkey 9.2 nodes and on a mixed set of two Valkey nodes and one Redis node (155/155 each), all through ioredis with no code changes. New `docs/valkey.md` lists what was tested, what was not (Valkey 7.2, Valkey Cluster, the iovalkey client; Valkey GLIDE is not supported), how to run the suites against Valkey and the recommended server settings. The README, `docs/overview.md` and `CLAUDE.md` now name Valkey next to Redis.
 
 ## [1.2.0] - 2026-11-23

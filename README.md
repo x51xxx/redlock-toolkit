@@ -81,6 +81,8 @@ const result = await redlock.using(
 );
 ```
 
+A lock prevents most duplicate work, but on its own it cannot guarantee that only one process acts at a time: a process pause or a failover can let a second client in. Read [Safety](docs/safety.md) before you rely on a lock for correctness.
+
 ## Distributed Semaphore
 
 Allow up to N concurrent holders for the same resource.
@@ -249,6 +251,7 @@ See [Example Systems](docs/example-systems.md) for details.
 
 ## Documentation
 
+- [Safety](docs/safety.md): what a lock guarantees, what it does not, and how to protect the data
 - [Project Overview](docs/overview.md)
 - [API Reference](docs/api-reference.md)
 - [Advanced Usage](docs/advanced-usage.md)
