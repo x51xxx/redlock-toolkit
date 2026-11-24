@@ -5,6 +5,12 @@
 
 import Redis, { type RedisOptions } from 'ioredis';
 import RedlockToolkit from '../src/index';
+import { createMockClients } from '../src/testing';
+
+/** REDLOCK_TEST_CLIENT=mock: one in-memory node per db index, shared by every client of that db. */
+function mockNode(db: number): Redis {
+  return createMockClients(1, { basePort: 50_000 + db })[0] as unknown as Redis;
+}
 import type { RedlockToolkitConfig } from '../src/core/types';
 
 /**
@@ -23,6 +29,7 @@ const TEST_DB_BASE = Number(process.env.REDLOCK_TEST_REDIS_DB) || 0;
  * Check if the (configured) Redis is reachable.
  */
 export async function isRedisAvailable(): Promise<boolean> {
+  if (process.env.REDLOCK_TEST_CLIENT === 'mock') return true;
   const client = new Redis({
     host: TEST_HOST,
     port: TEST_PORT,
@@ -50,6 +57,9 @@ export async function isRedisAvailable(): Promise<boolean> {
  * from one file wipes another file's locks mid-test if they share a database index.
  */
 export function createRedisClients(count: number, dbBase: number = TEST_DB_BASE): Redis[] {
+  if (process.env.REDLOCK_TEST_CLIENT === 'mock') {
+    return Array.from({ length: count }, (_, i) => mockNode(dbBase + i));
+  }
   return Array.from({ length: count }, (_, i) =>
     new Redis({
       host: TEST_HOST,
@@ -65,6 +75,7 @@ export function createRedisClients(count: number, dbBase: number = TEST_DB_BASE)
  * (e.g. `lazyConnect`, `enableOfflineQueue`) for tests that need them.
  */
 export function createRedisClient(db: number, extra: RedisOptions = {}): Redis {
+  if (process.env.REDLOCK_TEST_CLIENT === 'mock') return mockNode(db);
   return new Redis({
     host: TEST_HOST,
     port: TEST_PORT,
@@ -108,7 +119,7 @@ const nodeRedisClients = new Map<Redis, NodeRedisTestClient[]>();
 
 /** The toolkit-side counterpart of an ioredis test client, per REDLOCK_TEST_CLIENT. */
 export function toolkitClient(client: Redis): RedlockToolkitConfig['clients'][number] {
-  if (TEST_CLIENT === 'ioredis') return client;
+  if (TEST_CLIENT === 'ioredis' || TEST_CLIENT === 'mock') return client;
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { createClient } = require(TEST_CLIENT) as {
     createClient(options: object): NodeRedisTestClient;

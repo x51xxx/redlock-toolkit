@@ -240,6 +240,21 @@ interface RedlockToolkitConfig {
 
 ## Testing
 
+### Unit tests without Redis
+
+`@trishchuk/redlock-toolkit/testing` gives in-memory clients for testing code that uses the toolkit. They are built on [`ioredis-mock`](https://www.npmjs.com/package/ioredis-mock), an optional peer dependency (`npm i -D ioredis-mock`), which runs the toolkit's real Lua scripts:
+
+```typescript
+import RedlockToolkit from '@trishchuk/redlock-toolkit';
+import { createMockClients } from '@trishchuk/redlock-toolkit/testing';
+
+const toolkit = new RedlockToolkit({ clients: createMockClients(3) }); // three independent nodes
+```
+
+The helper fills what ioredis-mock lacks: `redis.sha1hex`, a per-node script cache (`SCRIPT LOAD` / `EXISTS` / `FLUSH`, `NOSCRIPT`), Lua 5.1 number semantics on its Lua 5.3 VM, and array replies built after construction. The library's own real-server suites for locks, auto-extension, optimistic locking, semaphores, latches, Pub/Sub waiting and exclusivity (71 tests) pass on it with `REDLOCK_TEST_CLIENT=mock`. It is a stand-in for unit tests, not a Redis: there is no network, latency or failover, and tests that inspect the server (`INFO`, `CLIENT LIST`) or need unreachable nodes do not apply. Run integration tests against a real Redis or Valkey.
+
+### This repository
+
 ```bash
 pnpm test               # Watch mode
 pnpm run test:run       # Single run

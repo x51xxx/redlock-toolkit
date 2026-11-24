@@ -31,6 +31,12 @@ pnpm vitest run tests/circuit-breaker.test.ts
 pnpm vitest run -t "should acquire lock"
 ```
 
+### Client switch for the real-server suites
+```bash
+REDLOCK_TEST_CLIENT=redis4 pnpm vitest run tests/real-redis.test.ts   # ioredis (default) | redis | redis5 | redis4 | mock
+```
+`mock` runs on `src/testing` (ioredis-mock) instead of a server; only `real-redis`, `real-redis-semaphore-latch` and `redlock-compat-exclusivity` apply there.
+
 ### Examples
 ```bash
 pnpm run test:examples  # Example systems (examples/systems): starts 3 redis-server + Postgres in Docker itself

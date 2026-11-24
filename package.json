@@ -77,6 +77,10 @@
       },
       "default": "./dist/index.js"
     },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
+    },
     "./algorithms/redlock": {
       "types": "./dist/deprecated/redlock.d.ts",
       "default": "./dist/deprecated/redlock.js"
@@ -93,6 +97,9 @@
   },
   "typesVersions": {
     ">=4.5": {
+      "testing": [
+        "dist/testing/index.d.ts"
+      ],
       "algorithms/redlock": [
         "dist/deprecated/redlock.d.ts"
       ],
@@ -125,10 +132,14 @@
   },
   "peerDependencies": {
     "ioredis": "^4.0.0 || ^5.0.0",
+    "ioredis-mock": "^8.0.0",
     "redis": "^4.0.0 || ^5.0.0 || ^6.0.0"
   },
   "peerDependenciesMeta": {
     "ioredis": {
+      "optional": true
+    },
+    "ioredis-mock": {
       "optional": true
     },
     "redis": {
