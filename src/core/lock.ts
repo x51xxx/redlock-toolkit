@@ -11,29 +11,69 @@ import {
   ActiveLockInfo,
 } from "./types";
 import {
+  CircuitBreakerOpenError,
+  ConfigurationError,
   ConsensusError,
   LockExpiredError,
   LockExtensionError,
   LockReleaseError,
+  LockValidationError,
 } from "./errors";
 import { AutoExtensionManager } from "../utils/auto-extension-manager";
 
 /**
- * An extension failed only for transport reasons: the round missed its quorum, and no node said the token
- * was gone (every node that failed threw or timed out). Retrying is then safe. If any node answered that it
- * does not hold our token, the lock may belong to someone else, and the caller must be told at once.
+ * Redis replies that a retry cannot fix: permissions, authentication, a wrong key type, a cross-slot request,
+ * or a script/command the server rejects.
+ */
+const PERMANENT_REPLY =
+  /^(?:NOPERM|NOAUTH|WRONGPASS|WRONGTYPE|CROSSSLOT)\b|^ERR (?:unknown command|Error running script|Error compiling script|syntax error|wrong number of arguments)/;
+
+function isPermanentNodeError(error: Error): boolean {
+  if (
+    error instanceof ConfigurationError ||
+    error instanceof LockValidationError
+  ) {
+    return true;
+  }
+  const original = (error as { originalError?: unknown }).originalError;
+  const messages = [
+    error.message,
+    original instanceof Error ? original.message : "",
+  ];
+  return messages.some((message) => PERMANENT_REPLY.test(message));
+}
+
+/**
+ * Whether a failed extension round is worth retrying while validity remains.
+ *
+ * - Any node answering that it no longer holds our token: never (the lock may belong to someone else).
+ * - Every node's circuit breaker open: yes; the breakers may half-open before the lock runs out.
+ * - Otherwise only if the nodes that failed for transport reasons (timeouts, connection errors) could still
+ *   make up the quorum together with the nodes that extended; permanent replies such as NOPERM or WRONGTYPE
+ *   do not count.
+ *
+ * `isRetryableError(LockExtensionError)` must stay true: the consensus round throws a bare error only when
+ * every failure is non-retryable, so a bare CircuitBreakerOpenError here proves no node said the token is gone.
  */
 export function isTransientExtensionFailure(error: Error): boolean {
   const original =
     error instanceof LockExtensionError
       ? (error.context?.originalError as Error | undefined)
       : error;
+  if (original instanceof CircuitBreakerOpenError) return true;
   if (!(original instanceof ConsensusError) || !original.stats) return false;
   const failures = [...original.stats.votesAgainst.values()];
-  return (
-    failures.length > 0 &&
-    failures.every((failure) => !(failure instanceof LockExtensionError))
-  );
+  if (failures.length === 0) return false;
+  if (failures.some((failure) => failure instanceof LockExtensionError)) {
+    return false;
+  }
+  const transient = failures.filter(
+    (failure) => !isPermanentNodeError(failure),
+  ).length;
+  if (transient === 0) return false;
+  const achieved = original.stats.votesFor?.size ?? original.achievedVotes;
+  const quorum = original.stats.quorumSize ?? original.requiredQuorum;
+  return achieved + transient >= quorum;
 }
 
 /**

@@ -6,7 +6,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import RedlockToolkit from '../src/index';
 import { SCRIPTS } from '../src/utils/scripts';
-import { LockExtensionError, ConsensusError } from '../src/core/errors';
+import { LockExtensionError, ConsensusError, CircuitBreakerOpenError } from '../src/core/errors';
 import { isTransientExtensionFailure } from '../src/core/lock';
 import { createMockRedisClients, createTestRedlockToolkitConfig } from './setup';
 
@@ -140,5 +140,91 @@ describe('isTransientExtensionFailure', () => {
 
   it('is false for errors without consensus stats', () => {
     expect(isTransientExtensionFailure(new Error('boom'))).toBe(false);
+  });
+});
+
+describe('isTransientExtensionFailure: causes (1.3.0)', () => {
+  const round = (against: Error[], achieved: number, quorum: number) =>
+    new LockExtensionError(['r'], 'id', 0, {
+      originalError: new ConsensusError('no quorum', [], quorum, achieved, undefined, {
+        stats: {
+          votesFor: new Set(Array.from({ length: achieved }, (_, i) => ({ ok: i }))),
+          votesAgainst: new Map(against.map((e, i) => [{ id: i } as never, e])),
+          quorumSize: quorum,
+        } as never,
+      }),
+    });
+
+  it('every breaker open (bare CircuitBreakerOpenError): transient', () => {
+    const error = new LockExtensionError(['r'], 'id', 0, {
+      originalError: new CircuitBreakerOpenError(Date.now(), 5),
+    });
+    expect(isTransientExtensionFailure(error)).toBe(true);
+  });
+
+  it('permanent replies are not retried', () => {
+    for (const reply of ['NOPERM this user has no permissions', 'WRONGTYPE Operation against a key', "CROSSSLOT Keys in request don't hash"]) {
+      expect(isTransientExtensionFailure(round([new Error(reply), new Error(reply)], 1, 2))).toBe(false);
+    }
+  });
+
+  it('retried only while the transport failures could still make the quorum', () => {
+    expect(isTransientExtensionFailure(round([new Error('NOPERM x'), new Error('connect ECONNRESET')], 1, 2))).toBe(true);
+    expect(isTransientExtensionFailure(round([new Error('NOPERM x'), new Error('NOPERM x')], 1, 2))).toBe(false);
+  });
+
+  it('a node saying the token is gone wins over an open breaker', () => {
+    expect(
+      isTransientExtensionFailure(
+        round([new CircuitBreakerOpenError(Date.now(), 5), new LockExtensionError(['r'], 'id', 0)], 0, 2),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe('auto-extension retries by cause (1.3.0)', () => {
+  let toolkit: RedlockToolkit | undefined;
+  afterEach(async () => {
+    await toolkit?.shutdown();
+    toolkit = undefined;
+  });
+
+  function setup(breaker: object, extend: (call: number) => Promise<unknown>) {
+    const clients = createMockRedisClients(3);
+    toolkit = new RedlockToolkit(
+      createTestRedlockToolkitConfig(clients, {
+        defaultLockOptions: { ttl: 3000, autoExtendThreshold: 100, retryCount: 0 },
+        circuitBreaker: { failureThreshold: 5, resetTimeout: 60_000, maxRetries: 3, operationTimeout: 1000, ...breaker },
+      }),
+    );
+    let calls = 0;
+    for (const client of clients) {
+      client.evalsha.mockImplementation((hash: string) =>
+        hash === SCRIPTS.extend.hash ? extend(calls++) : Promise.resolve(1),
+      );
+    }
+    return { calls: () => calls };
+  }
+
+  it('waits for open breakers to half-open and keeps the lock', async () => {
+    // One failed round opens every breaker (threshold 1); they half-open after 150 ms and the retry succeeds
+    setup({ failureThreshold: 1, resetTimeout: 150 }, (call) =>
+      call < 3 ? Promise.reject(new Error('connect ECONNRESET')) : Promise.resolve(1),
+    );
+    const seen = await toolkit!.using('breakers', async (signal) => {
+      await sleep(2900);
+      return { aborted: signal.aborted, error: signal.error?.message };
+    });
+    expect(seen).toEqual({ aborted: false, error: undefined });
+  });
+
+  it('aborts after one round when the nodes answer NOPERM', async () => {
+    const { calls } = setup({}, () => Promise.reject(new Error('NOPERM this user has no permissions to run the evalsha command')));
+    const seen = await toolkit!.using('noperm', async (signal) => {
+      await sleep(2700);
+      return { aborted: signal.aborted };
+    });
+    expect(seen.aborted).toBe(true);
+    expect(calls()).toBe(3);
   });
 });
