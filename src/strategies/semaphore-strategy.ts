@@ -19,7 +19,19 @@ import {
   NodeOutcome,
 } from "../core/errors";
 import { SCRIPTS } from "../utils/scripts";
-import { validUntil } from "../utils/validity";
+import { remainingValidity, validUntil } from "../utils/validity";
+
+/** The quorum answered after the grant's validity window closed. */
+function lateGrantError(
+  resource: string,
+  ttl: number,
+  attempts: number,
+): LockTimeoutError {
+  return new LockTimeoutError(ttl, attempts, {
+    reason: "Lock would be expired due to clock drift",
+    resources: [resource],
+  });
+}
 import { DEFAULT_AUTO_EXTEND_RATIO } from "../utils/auto-extension-manager";
 import { SemaphorePermit } from "../primitives/semaphore";
 
@@ -97,6 +109,27 @@ export class SemaphoreStrategy {
           },
         );
 
+        // A quorum that answered after the validity window grants nothing usable: give the permit back on
+        // every node and retry, as for locks
+        if (
+          remainingValidity(attemptStartedAt, opts.ttl, opts.driftFactor) <= 0
+        ) {
+          await Promise.all(
+            this.toolkit
+              .getClients()
+              .map((client) =>
+                this.toolkit
+                  .executeScript(
+                    client,
+                    SCRIPTS.semaphoreRelease,
+                    [key],
+                    [identifier],
+                  )
+                  .catch(() => undefined),
+              ),
+          );
+          throw lateGrantError(resource, opts.ttl, attempts);
+        }
         acquired = true;
       } catch (error) {
         if (semaphoreFullResponse) {
@@ -371,6 +404,38 @@ export class SemaphoreStrategy {
     });
   }
 
+  /** Whether a round sent at `startedAt` (performance.now()) answered after its validity window. */
+  private isLate(
+    startedAt: number,
+    opts: { ttl: number; driftFactor: number },
+  ): boolean {
+    return remainingValidity(startedAt, opts.ttl, opts.driftFactor) <= 0;
+  }
+
+  /**
+   * Give back everything a round took: every node's own claim, and the chosen slot on every node. Awaited,
+   * because a retry reuses the identifier and a late release must not remove the retried claim.
+   */
+  private async releaseRound(
+    resource: string,
+    identifier: string,
+    round: { claims: Map<RedisClient, number> },
+    slot: number,
+  ): Promise<void> {
+    const release = (client: RedisClient, key: string) =>
+      this.toolkit
+        .executeScript(client, SCRIPTS.release, [key], [identifier])
+        .catch(() => undefined);
+    await Promise.all([
+      ...[...round.claims].map(([client, claimed]) =>
+        release(client, this.slotKey(resource, claimed)),
+      ),
+      ...this.toolkit
+        .getClients()
+        .map((client) => release(client, this.slotKey(resource, slot))),
+    ]);
+  }
+
   private async acquireSlot(
     resource: string,
     opts: typeof DEFAULT_SEMAPHORE_OPTIONS & SemaphoreOptions,
@@ -391,6 +456,13 @@ export class SemaphoreStrategy {
         opts.ttl,
       );
 
+      if (round.winner !== undefined && this.isLate(round.startedAt, opts)) {
+        await this.releaseRound(resource, identifier, round, round.winner);
+        lastError = lateGrantError(resource, opts.ttl, attempts);
+        if (attempts >= maxAttempts) break;
+        await new Promise((r) => setTimeout(r, opts.retryDelay));
+        continue;
+      }
       if (round.winner !== undefined) {
         const slot = round.winner;
         for (const [client, claimed] of round.claims) {
@@ -426,6 +498,13 @@ export class SemaphoreStrategy {
         opts.ttl,
         round,
       );
+      if (reconciled !== undefined && this.isLate(round.startedAt, opts)) {
+        await this.releaseRound(resource, identifier, round, reconciled);
+        lastError = lateGrantError(resource, opts.ttl, attempts);
+        if (attempts >= maxAttempts) break;
+        await new Promise((r) => setTimeout(r, opts.retryDelay));
+        continue;
+      }
       if (reconciled !== undefined) {
         for (const [client, claimed] of round.claims) {
           if (claimed !== reconciled)
