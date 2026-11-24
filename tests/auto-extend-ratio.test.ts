@@ -81,3 +81,53 @@ describe('autoExtendRatio configuration', () => {
     ).toThrow(ConfigurationError);
   });
 });
+
+describe('autoExtendRatio per call (1.3.0)', () => {
+  const bad = [Number.NaN, -0.1, 1, 20, Number.POSITIVE_INFINITY];
+
+  it('effectiveAutoExtendThreshold rejects ratios outside [0, 1)', () => {
+    for (const ratio of bad) {
+      expect(() => effectiveAutoExtendThreshold(500, ratio, 30_000)).toThrow(ConfigurationError);
+    }
+  });
+
+  it('acquire() and acquireSemaphore() reject a bad ratio before writing to Redis', async () => {
+    const clients = createMockRedisClients(3);
+    const toolkit = new RedlockToolkit(createTestRedlockToolkitConfig(clients));
+    try {
+      await expect(toolkit.acquire('r', { autoExtendRatio: Number.NaN })).rejects.toThrow(ConfigurationError);
+      await expect(
+        toolkit.acquireSemaphore('s', { maxPermits: 2, autoExtendRatio: 20 }),
+      ).rejects.toThrow(ConfigurationError);
+      for (const client of clients) expect(client.evalsha).not.toHaveBeenCalled();
+    } finally {
+      await toolkit.shutdown();
+    }
+  });
+
+  it('lock.using() rejects a bad per-call ratio', async () => {
+    const clients = createMockRedisClients(3);
+    const toolkit = new RedlockToolkit(createTestRedlockToolkitConfig(clients));
+    try {
+      const lock = await toolkit.acquire('u');
+      await expect(lock.using(async () => 'x', { autoExtendRatio: Number.NaN })).rejects.toThrow(ConfigurationError);
+      await lock.release();
+    } finally {
+      await toolkit.shutdown();
+    }
+  });
+
+  it('toolkit.using() releases the lock when lock.using() rejects its options', async () => {
+    const clients = createMockRedisClients(3);
+    const toolkit = new RedlockToolkit(createTestRedlockToolkitConfig(clients));
+    try {
+      // autoExtendThreshold must be at least 100 ms below the TTL; checked inside lock.using()
+      await expect(
+        toolkit.using('leak', async () => 'x', { ttl: 1000, autoExtendThreshold: 950 }),
+      ).rejects.toThrow();
+      expect(toolkit.getActiveLocks()).toHaveLength(0);
+    } finally {
+      await toolkit.shutdown();
+    }
+  });
+});

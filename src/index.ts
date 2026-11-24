@@ -45,7 +45,10 @@ import {
   type NodeRedisClientLike,
 } from "./adapters/node-redis";
 import type { RedisClientInput } from "./core/types";
-import { DEFAULT_AUTO_EXTEND_RATIO } from "./utils/auto-extension-manager";
+import {
+  DEFAULT_AUTO_EXTEND_RATIO,
+  assertValidAutoExtendRatio,
+} from "./utils/auto-extension-manager";
 
 import { Logger, LoggerFactory } from "./core/logger";
 import { ConsensusManager } from "./utils/consensus-manager";
@@ -267,14 +270,7 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
       );
     }
 
-    const ratio = config.defaultLockOptions?.autoExtendRatio;
-    if (ratio !== undefined && !(ratio >= 0 && ratio < 1)) {
-      throw new ConfigurationError(
-        "autoExtendRatio",
-        ratio,
-        "Must be at least 0 and less than 1",
-      );
-    }
+    assertValidAutoExtendRatio(config.defaultLockOptions?.autoExtendRatio);
 
     // Validate autoExtendThreshold vs TTL compatibility
     const effectiveTtl = config.defaultLockOptions?.ttl ?? DEFAULT_CONFIG.ttl;
@@ -545,6 +541,8 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
     options?: Partial<LockOptions>,
   ): Promise<Lock> {
     const resourceList = Array.isArray(resources) ? resources : [resources];
+    // Validate before anything is written to Redis
+    assertValidAutoExtendRatio(options?.autoExtendRatio);
 
     const lockOptions: Required<LockOptions> = {
       ...this.defaultOptions,
@@ -833,7 +831,14 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
     options?: Partial<LockOptions>,
   ): Promise<T> {
     const lock = await this.acquire(resources, options);
-    return lock.using(routine, options);
+    try {
+      return await lock.using(routine, options);
+    } catch (error) {
+      // lock.using() releases the lock once the routine has run; if it rejected its options before that,
+      // the lock is still held and would otherwise stay in Redis until its TTL
+      if (!lock.released) await lock.release().catch(() => undefined);
+      throw error;
+    }
   }
 
   /**

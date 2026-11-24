@@ -4,10 +4,24 @@
  */
 
 import { EventEmitter } from "events";
-import { LockExpiredError } from "../core/errors";
+import { ConfigurationError, LockExpiredError } from "../core/errors";
 
 /** Default share of the TTL left when auto-extension fires (20%: extend after ~80% of the TTL). */
 export const DEFAULT_AUTO_EXTEND_RATIO = 0.2;
+
+/**
+ * `autoExtendRatio` must be a share of the TTL: at least 0 and below 1. NaN would silently turn
+ * auto-extension off, and a percentage such as 20 would extend every ~100 ms.
+ */
+export function assertValidAutoExtendRatio(ratio: number | undefined): void {
+  if (ratio !== undefined && !(ratio >= 0 && ratio < 1)) {
+    throw new ConfigurationError(
+      "autoExtendRatio",
+      ratio,
+      "Must be at least 0 and less than 1",
+    );
+  }
+}
 
 /**
  * Milliseconds before expiration at which auto-extension fires.
@@ -20,6 +34,7 @@ export function effectiveAutoExtendThreshold(
   ratio: number,
   ttl: number,
 ): number {
+  assertValidAutoExtendRatio(ratio);
   if (threshold <= 0) return 0;
   const proportional = Math.min(Math.round(ratio * ttl), ttl - 100);
   return Math.max(threshold, proportional);

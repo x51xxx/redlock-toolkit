@@ -32,7 +32,10 @@ function lateGrantError(
     resources: [resource],
   });
 }
-import { DEFAULT_AUTO_EXTEND_RATIO } from "../utils/auto-extension-manager";
+import {
+  DEFAULT_AUTO_EXTEND_RATIO,
+  assertValidAutoExtendRatio,
+} from "../utils/auto-extension-manager";
 import { SemaphorePermit } from "../primitives/semaphore";
 
 const DEFAULT_SEMAPHORE_OPTIONS = {
@@ -52,6 +55,8 @@ export class SemaphoreStrategy {
     resource: string,
     options: SemaphoreOptions,
   ): Promise<SemaphorePermit> {
+    // Validate before anything is written to Redis
+    assertValidAutoExtendRatio(options.autoExtendRatio);
     if (!options.maxPermits || options.maxPermits <= 0) {
       throw new ConfigurationError(
         "maxPermits",
