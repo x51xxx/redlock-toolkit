@@ -2,7 +2,7 @@
 // CommonJS build. One copy of every class is loaded whichever way the package is imported, so
 // `instanceof RedlockToolkitError` works across ESM and CJS code in one process (no dual-package hazard).
 import { createRequire } from 'node:module';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -38,4 +38,23 @@ writeFileSync(
   ].join('\n'),
 );
 
-console.log(`build-esm: dist/index.mjs re-exports ${names.length} names + default`);
+// ioredis and redis are optional peers. Mark the declarations' imports of them so a project that installed
+// only one of the two still type-checks the package without skipLibCheck (the missing one degrades to any).
+const OPTIONAL_PEER_IMPORT = /^(import type .* from "(ioredis|redis)";)$/m;
+let marked = 0;
+for (const file of readdirSync(dist, { recursive: true })) {
+  if (!String(file).endsWith('.d.ts')) continue;
+  const path = join(dist, String(file));
+  const source = readFileSync(path, 'utf8');
+  if (!OPTIONAL_PEER_IMPORT.test(source)) continue;
+  writeFileSync(
+    path,
+    source.replace(
+      new RegExp(OPTIONAL_PEER_IMPORT.source, 'gm'),
+      '// @ts-ignore -- optional peer dependency, may be absent\n$1',
+    ),
+  );
+  marked++;
+}
+
+console.log(`build-esm: dist/index.mjs re-exports ${names.length} names + default; ${marked} declaration file(s) marked`);

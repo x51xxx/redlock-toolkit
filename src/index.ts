@@ -38,11 +38,32 @@ import { CircuitBreakerManager } from "./patterns/circuit-breaker";
 import { MetricsCollector } from "./utils/metrics";
 import { SCRIPTS, LuaScript } from "./utils/scripts";
 import { validUntil } from "./utils/validity";
+import {
+  NodeRedisAdapter,
+  isNodeRedisClient,
+  isNodeRedisCluster,
+  type NodeRedisClientLike,
+} from "./adapters/node-redis";
+import type { RedisClientInput } from "./core/types";
 import { DEFAULT_AUTO_EXTEND_RATIO } from "./utils/auto-extension-manager";
 
 import { Logger, LoggerFactory } from "./core/logger";
 import { ConsensusManager } from "./utils/consensus-manager";
 import { CacheManager } from "./managers/cache";
+
+/**
+ * Use ioredis clients as they are; wrap node-redis clients in a `NodeRedisAdapter`. Anything else (mocks,
+ * ioredis-compatible clients) passes through unchanged.
+ */
+function toToolkitClient(client: RedisClientInput): RedisClient {
+  if (isNodeRedisClient(client) || isNodeRedisCluster(client)) {
+    // The adapter rejects node-redis cluster clients with a ConfigurationError
+    return new NodeRedisAdapter(
+      client as NodeRedisClientLike,
+    ) as unknown as RedisClient;
+  }
+  return client as RedisClient;
+}
 
 /**
  * Default configuration values
@@ -88,7 +109,9 @@ import {
  */
 export class RedlockToolkit extends EventEmitter implements ILockToolkit {
   private readonly clients: RedisClient[];
-  private readonly config: Required<RedlockToolkitConfig>;
+  private readonly config: Required<Omit<RedlockToolkitConfig, "clients">> & {
+    clients: RedisClient[];
+  };
   readonly defaultOptions: Required<LockOptions>;
   readonly circuitBreaker: CircuitBreakerManager;
   readonly metrics: MetricsCollector;
@@ -111,7 +134,7 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
 
     this.validateConfig(config);
 
-    this.clients = [...config.clients];
+    this.clients = config.clients.map(toToolkitClient);
     this.logger = LoggerFactory.create(config.logger);
     this.consensusManager = new ConsensusManager(this.logger);
     this.cacheManager = new CacheManager();
@@ -152,7 +175,8 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
     if (config.pubSub?.enabled) {
       this.pubSubManager = new PubSubManager({
         clients: this.clients,
-        subscriberClients: config.pubSub.subscriberClients,
+        subscriberClients:
+          config.pubSub.subscriberClients?.map(toToolkitClient),
         keyPrefix: this.config.keyPrefix as string,
         logger: this.logger,
       });
@@ -1268,6 +1292,15 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
       await this.pubSubManager.shutdown();
     }
 
+    // Close the connections node-redis adapters opened themselves (never the user's clients)
+    await Promise.all(
+      this.clients.map((client) =>
+        (client as unknown) instanceof NodeRedisAdapter
+          ? (client as unknown as NodeRedisAdapter).close()
+          : undefined,
+      ),
+    );
+
     // Clear internal state
     this.activeLocks.clear();
     this.compatibilityLocks.clear();
@@ -1297,6 +1330,13 @@ export { MetricsCollector } from "./utils/metrics";
 // Primitives exports
 export { SemaphorePermit } from "./primitives/semaphore";
 export { CountDownLatch } from "./primitives/countdown-latch";
+
+// node-redis support
+export {
+  NodeRedisAdapter,
+  isNodeRedisClient,
+  type NodeRedisClientLike,
+} from "./adapters/node-redis";
 
 // Pub/Sub exports
 export { PubSubManager } from "./pubsub/pubsub-manager";

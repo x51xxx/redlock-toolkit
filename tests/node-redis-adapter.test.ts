@@ -1,0 +1,145 @@
+/**
+ * node-redis v4, v5 and v6 clients against a real Redis (skipped when unavailable). The broad behaviour runs
+ * through the real-server suites with REDLOCK_TEST_CLIENT=redis|redis5|redis4; this file pins what is
+ * specific to the adapter.
+ */
+
+import { describe, it, expect, beforeAll, afterEach } from 'vitest';
+import RedlockToolkit, { NodeRedisAdapter, isNodeRedisClient } from '../src/index';
+import { ConfigurationError } from '../src/core/errors';
+import { isRedisAvailable, createRedisClient, sleep } from './real-redis-setup';
+
+const HOST = process.env.REDLOCK_TEST_REDIS_HOST ?? 'localhost';
+const PORT = Number(process.env.REDLOCK_TEST_REDIS_PORT) || 6379;
+const DB = 13;
+
+interface NodeClient {
+  connect(): Promise<unknown>;
+  isOpen: boolean;
+  on(event: 'error', fn: () => void): unknown;
+  sendCommand(args: string[]): Promise<unknown>;
+  quit?(): Promise<unknown>;
+  close?(): Promise<unknown>;
+}
+
+const available = await isRedisAvailable();
+
+describe.skipIf(!available).each(['redis', 'redis5', 'redis4'])('node-redis adapter (%s)', (pkg) => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const lib = require(pkg) as {
+    createClient(o: object): NodeClient;
+    createCluster(o: object): object;
+  };
+  const opened: NodeClient[] = [];
+  const toolkits: RedlockToolkit[] = [];
+  const raw = createRedisClient(DB);
+
+  async function nodeClient(): Promise<NodeClient> {
+    const c = lib.createClient({ socket: { host: HOST, port: PORT }, database: DB });
+    c.on('error', () => {});
+    await c.connect();
+    opened.push(c);
+    return c;
+  }
+
+  function toolkit(clients: NodeClient[], extra: object = {}): RedlockToolkit {
+    const t = new RedlockToolkit({
+      clients: clients as never,
+      keyPrefix: `nr-${pkg}`,
+      defaultLockOptions: { ttl: 2000, retryCount: 0 },
+      ...extra,
+    });
+    toolkits.push(t);
+    return t;
+  }
+
+  async function connectionCount(): Promise<number> {
+    const list = (await raw.client('LIST')) as string;
+    return list.trim().split('\n').length;
+  }
+
+  beforeAll(async () => {
+    await raw.flushdb();
+  });
+
+  afterEach(async () => {
+    await Promise.all(toolkits.splice(0).map((t) => t.shutdown()));
+    await Promise.all(
+      opened.splice(0).map((c) => (c.isOpen ? (c.close ?? c.quit)!.call(c) : undefined)),
+    );
+  });
+
+  it('wraps node-redis clients and locks through them', async () => {
+    const c = await nodeClient();
+    expect(isNodeRedisClient(c)).toBe(true);
+    expect(isNodeRedisClient(raw)).toBe(false);
+
+    const t = toolkit([c]);
+    expect(t.getClients()[0]).toBeInstanceOf(NodeRedisAdapter);
+    expect(t.getClientId(t.getClients()[0])).toBe(`${HOST}:${PORT}`);
+
+    const lock = await t.acquire('basic');
+    expect(await raw.get(`nr-${pkg}:basic`)).toBe(lock.identifier);
+    await expect(t.acquire('basic')).rejects.toMatchObject({ name: 'ResourceLockedError' });
+    await lock.release();
+    expect(await raw.get(`nr-${pkg}:basic`)).toBeNull();
+  });
+
+  it('falls back to EVAL after the script cache is flushed', async () => {
+    const t = toolkit([await nodeClient()]);
+    await (await t.acquire('flush')).release();
+    await raw.script('FLUSH');
+    const lock = await t.acquire('flush');
+    expect(await raw.get(`nr-${pkg}:flush`)).toBe(lock.identifier);
+    await lock.release();
+  });
+
+  it('pub/sub: a waiter is woken by the release, well before its retry delay', async () => {
+    const t = toolkit([await nodeClient()], { pubSub: { enabled: true } });
+    const holder = await t.acquire('wake');
+    const started = Date.now();
+    const waiter = t.acquire('wake', { retryCount: 3, retryDelay: 2000, retryJitter: 0 });
+    await sleep(150);
+    await holder.release();
+    const lock = await waiter;
+    expect(Date.now() - started).toBeLessThan(1500);
+    await lock.release();
+  });
+
+  it('shutdown() closes the connections the adapter opened, never the user client', async () => {
+    const c = await nodeClient();
+    const before = await connectionCount();
+    const t = toolkit([c], { pubSub: { enabled: true } });
+    const holder = await t.acquire('own');
+    const waiter = t.acquire('own', { retryCount: 1, retryDelay: 300, retryJitter: 0 }).catch(() => null);
+    await sleep(100);
+    expect(await connectionCount()).toBeGreaterThan(before);
+    await holder.release();
+    await (await waiter)?.release();
+
+    await t.shutdown();
+    toolkits.splice(toolkits.indexOf(t), 1);
+    await sleep(50);
+    expect(await connectionCount()).toBe(before);
+    expect(c.isOpen).toBe(true);
+    expect(await c.sendCommand(['PING'])).toBe('PONG');
+  });
+
+  it('runs semaphores and latches', async () => {
+    const t = toolkit([await nodeClient()], { pubSub: { enabled: true } });
+    const permit = await t.acquireSemaphore('sem', { maxPermits: 2 });
+    expect((await t.getSemaphoreStatus('sem', 2)).activePermits).toBe(1);
+    await permit.release();
+
+    const latch = await t.createCountDownLatch('latch', { count: 2, ttl: 5000 });
+    const done = latch.await(2000);
+    await latch.countDown('a');
+    await latch.countDown('b');
+    expect(await done).toBe(true);
+  });
+
+  it('rejects node-redis cluster clients', () => {
+    const cluster = lib.createCluster({ rootNodes: [{ url: `redis://${HOST}:7999` }] });
+    expect(() => new RedlockToolkit({ clients: [cluster as never] })).toThrow(ConfigurationError);
+  });
+});

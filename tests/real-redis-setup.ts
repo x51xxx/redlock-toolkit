@@ -85,7 +85,50 @@ export async function flushClients(clients: Redis[]): Promise<void> {
  * Gracefully disconnect all clients.
  */
 export async function disconnectClients(clients: Redis[]): Promise<void> {
+  await closeToolkitClients(clients);
   await Promise.all(clients.map((c) => c.quit().catch(() => { /* ignore */ })));
+}
+
+/**
+ * Client library the toolkit under test talks through. `ioredis` (default) passes the given clients as they
+ * are; `redis`, `redis4` or `redis5` (node-redis 6, 4, 5) give the toolkit node-redis clients on the same
+ * host/port/db, while the tests keep their ioredis clients for raw assertions:
+ *   REDLOCK_TEST_CLIENT=redis4 pnpm vitest run tests/real-redis.test.ts
+ */
+export const TEST_CLIENT = process.env.REDLOCK_TEST_CLIENT ?? 'ioredis';
+
+interface NodeRedisTestClient {
+  connect(): Promise<unknown>;
+  isOpen: boolean;
+  on(event: 'error', listener: (error: Error) => void): unknown;
+  quit?(): Promise<unknown>;
+  close?(): Promise<unknown>;
+}
+const nodeRedisClients = new Map<Redis, NodeRedisTestClient[]>();
+
+/** The toolkit-side counterpart of an ioredis test client, per REDLOCK_TEST_CLIENT. */
+export function toolkitClient(client: Redis): RedlockToolkitConfig['clients'][number] {
+  if (TEST_CLIENT === 'ioredis') return client;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { createClient } = require(TEST_CLIENT) as {
+    createClient(options: object): NodeRedisTestClient;
+  };
+  const { host, port, db } = client.options;
+  const nodeClient = createClient({ socket: { host, port }, database: db ?? 0 });
+  nodeClient.on('error', () => {});
+  // Commands sent before the connection is up are queued by node-redis
+  void nodeClient.connect().catch(() => {});
+  nodeRedisClients.set(client, [...(nodeRedisClients.get(client) ?? []), nodeClient]);
+  return nodeClient as unknown as RedlockToolkitConfig['clients'][number];
+}
+
+/** Close the node-redis clients toolkitClient() created for these ioredis clients. */
+export async function closeToolkitClients(clients: Redis[]): Promise<void> {
+  const open = clients.flatMap((c) => nodeRedisClients.get(c) ?? []);
+  clients.forEach((c) => nodeRedisClients.delete(c));
+  await Promise.all(
+    open.map((c) => (c.isOpen ? (c.close ?? c.quit)!.call(c).catch(() => {}) : undefined)),
+  );
 }
 
 /**
@@ -96,7 +139,7 @@ export function createToolkit(
   overrides: Partial<RedlockToolkitConfig> = {},
 ): RedlockToolkit {
   return new RedlockToolkit({
-    clients,
+    clients: clients.map(toolkitClient),
     defaultLockOptions: {
       ttl: 2000,
       retryCount: 3,

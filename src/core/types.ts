@@ -3,10 +3,23 @@
  * Combines best practices from multiple locking approaches
  */
 
-import { Redis as IORedisClient, Cluster as IORedisCluster } from "ioredis";
+// ioredis is an optional peer. scripts/build-esm.mjs marks this import in the emitted .d.ts so the
+// declarations still compile when only node-redis is installed (the ioredis types then degrade to `any`).
+import type {
+  Redis as IORedisClient,
+  Cluster as IORedisCluster,
+} from "ioredis";
 import { Logger } from "./logger";
 
 export type RedisClient = IORedisClient | IORedisCluster;
+
+/**
+ * A client accepted in `clients` / `pubSub.subscriberClients`: an ioredis client or cluster, or a node-redis
+ * (v4–v6) standalone client, which is wrapped in a `NodeRedisAdapter`.
+ */
+export type RedisClientInput =
+  | RedisClient
+  | import("../adapters/node-redis").NodeRedisClientLike;
 
 /**
  * Lock configuration options
@@ -62,15 +75,15 @@ export interface PubSubConfig {
   /** Enable pub/sub waiting for lock acquisition */
   enabled: boolean;
   /** User-provided subscriber clients (optional; will use client.duplicate() if not provided) */
-  subscriberClients?: RedisClient[];
+  subscriberClients?: RedisClientInput[];
 }
 
 /**
  * RedlockToolkit configuration
  */
 export interface RedlockToolkitConfig {
-  /** Redis clients for distributed consensus */
-  clients: RedisClient[];
+  /** Redis clients for distributed consensus: ioredis clients or clusters, or node-redis v4–v6 clients */
+  clients: RedisClientInput[];
   /** Default lock options */
   defaultLockOptions?: Partial<LockOptions>;
   /** Circuit breaker configuration */

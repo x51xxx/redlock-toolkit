@@ -25,7 +25,32 @@ npm install @trishchuk/redlock-toolkit
 pnpm add @trishchuk/redlock-toolkit
 ```
 
-**Requirements:** Node.js >= 18, Redis 3.2+ or Valkey, ioredis 4.x or 5.x
+**Requirements:** Node.js >= 18, Redis 3.2+ or Valkey, and one client: ioredis 4.x/5.x or node-redis (`redis`) 4.x/5.x/6.x. Both are optional peer dependencies; install the one you use.
+
+### ioredis or node-redis
+
+Pass either kind of client in `clients` (and `pubSub.subscriberClients`). ioredis clients are used as they are. A node-redis client is wrapped in a `NodeRedisAdapter`, which sends the toolkit's commands through `sendCommand()`:
+
+```typescript
+import RedlockToolkit from '@trishchuk/redlock-toolkit';
+import { createClient } from 'redis';
+
+const client = createClient({ url: 'redis://localhost:6379' });
+await client.connect(); // pass connected clients
+
+const toolkit = new RedlockToolkit({ clients: [client] });
+await toolkit.using('orders:42', async (signal) => {
+  // critical section
+});
+await toolkit.shutdown(); // closes the connections the adapter opened; your client stays open
+```
+
+- Pub/Sub waiting and latches run on a dedicated connection the adapter duplicates and opens on first use; `shutdown()` closes it and never touches your client.
+- `getClients()` returns the adapters for node-redis clients (the original is on `adapter.client`).
+- node-redis cluster clients (`createCluster()`) are rejected with `ConfigurationError`; use standalone clients, or an ioredis `Cluster` with hash-tagged resource names.
+- Replies are read as RESP2, the node-redis default.
+
+Tested against real Redis with node-redis 4.7, 5.12 and 6.4: the real-server suites run with `REDLOCK_TEST_CLIENT=redis4|redis5|redis` and `tests/node-redis-adapter.test.ts`.
 
 ### Redis and Valkey
 

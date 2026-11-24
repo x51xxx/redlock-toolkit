@@ -20,7 +20,16 @@ constructor(config: RedlockToolkitConfig)
 Creates a new RedlockToolkit instance with the specified configuration.
 
 **Parameters:**
-- `config` - RedlockToolkit configuration
+- `config` - RedlockToolkit configuration. `clients` and `pubSub.subscriberClients` take ioredis clients or clusters, or connected node-redis (`redis` 4–6) standalone clients; the latter are wrapped in a `NodeRedisAdapter` (since 1.3.0). Throws `ConfigurationError` for a node-redis cluster client.
+
+### NodeRedisAdapter (since 1.3.0)
+
+```typescript
+new NodeRedisAdapter(client: NodeRedisClientLike)
+isNodeRedisClient(value: unknown): value is NodeRedisClientLike
+```
+
+The constructor wraps node-redis clients automatically; create one yourself only to hold a reference. Members: `client` (the wrapped node-redis client), `options.host` / `options.port` (the node id used by the circuit breaker and metrics), and `close()`, which closes the connections the adapter opened (its Pub/Sub subscriber) and never the wrapped client. `RedlockToolkit.shutdown()` calls it.
 
 **Example:**
 ```typescript
