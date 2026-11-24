@@ -847,6 +847,15 @@ export class RedlockToolkit<TClient extends RedisClientInput = RedisClient>
     routine: (signal: LockSignal) => Promise<T>,
     options?: Partial<LockOptions>,
   ): Promise<T> {
+    // Check what lock.using() would reject before taking the lock, so a bad option never holds it
+    const ttl = options?.ttl ?? this.defaultOptions.ttl;
+    const threshold =
+      options?.autoExtendThreshold ?? this.defaultOptions.autoExtendThreshold;
+    if (threshold > 0 && threshold >= ttl - 100) {
+      throw new Error(
+        `autoExtendThreshold (${threshold}ms) must be at least 100ms less than TTL (${ttl}ms)`,
+      );
+    }
     const lock = await this.acquire(resources, options);
     try {
       return await lock.using(routine, options);

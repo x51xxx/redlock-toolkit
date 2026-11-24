@@ -64,7 +64,7 @@
 | Втрачений lease не подвоює темп | «lease lost while the holder still believes it holds (key gone): two admitters overlap, the rate stays at R per Redis second» |
 | Admitter заснув і прокинувся | «holder process frozen (SIGSTOP) past its TTL: another pod takes over; the resumed stale pod is aborted and the rate stays at R per Redis second» |
 | (1.1.0) `shutdown()` не будить цикл | «1.1.0: toolkit.shutdown() releases the lease but never aborts the signal; the orphaned loop keeps ticking and ADVANCE keeps the rate at R» |
-| (1.1.0) неправильний `autoExtendThreshold` | «using() with autoExtendThreshold >= ttl - 100 throws only after acquiring, and the lease stays locked until its TTL» |
+| неправильний `autoExtendThreshold` (виправлено в 1.3.0) | «(fixed in 1.3.0) using() rejects autoExtendThreshold >= ttl - 100 before acquiring: the lease stays free» |
 | AIMD: адитивно вгору | «rate grows additively while healthy, up to the cap» |
 | AIMD: мультиплікативно вниз | «rate drops multiplicatively (x0.7) on slow p95, errors or a full shop, down to the floor» |
 | AIMD у живому admitter-і | «the running admitter publishes the AIMD rate: up while healthy, x0.7 after the backend degrades» |
@@ -133,6 +133,6 @@ pnpm vitest run --config examples/systems/vitest.config.ts waiting-room
 
 - **Зайнятий lease — це `ConsensusError`, а не `ResourceLockedError`.** Тому `retryCount: 0` і `classify()` зі `shared/lock-failure.ts`: `busy` ковтаємо, `degraded` показуємо. З `retryCount > 0` вийшов би `LockTimeoutError` без голосів, і «зайнято» не відрізнити від «Redis лежить».
 - **`toolkit.shutdown()` відпускає lease, але не будить `using()`.** Сигнал не абортиться (автопродовження вважає lock «відпущеним власником», а не втраченим), тож `while (!lease.aborted)` зі статті крутиться далі без lease. Тест «1.1.0: toolkit.shutdown()…» показує, що такий осиротілий цикл продовжує тікати, а `ADVANCE` тримає темп на R. Правильний порядок у shutdown-хуку пода: спершу зупинити цикл (`AdmitterPod.stop()`), потім `toolkit.shutdown()`.
-- **`autoExtendThreshold >= ttl - 100` у `using()` кидає помилку вже після `acquire`,** поза `try/finally`: lease лишається зайнятим до TTL, і жоден под не відчинить двері. `runAdmitter` перевіряє це сам до виклику `using`.
+- **`autoExtendThreshold >= ttl - 100` у `using()` до 1.2.0 включно кидав помилку вже після `acquire`,** поза `try/finally`: lease лишався зайнятим до TTL, і жоден под не відчиняв двері. З 1.3.0 `toolkit.using()` перевіряє це до `acquire`; `runAdmitter` усе ще перевіряє сам, для старших версій.
 - **Lease на одній ноді**, як у статті. Нода недоступна → двері зачинені (fail closed), помилка видна як `degraded`.
 - **Обрив з'єднання власника** abort-ить сигнал: продовження не вдається, а `ADVANCE` на мертвому з'єднанні кидає помилку раніше. Lease переходить після TTL.

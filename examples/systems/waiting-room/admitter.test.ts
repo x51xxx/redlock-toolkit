@@ -245,8 +245,10 @@ describe('admitter lease', () => {
   });
 });
 
-describe('1.1.0 lease pitfalls', () => {
-  it('using() with autoExtendThreshold >= ttl - 100 throws only after acquiring, and the lease stays locked until its TTL', async () => {
+describe('lease pitfalls', () => {
+  // Up to 1.2.0 the check ran only after acquiring, outside using()'s try/finally, and the lease stayed locked
+  // until its TTL. Since 1.3.0 toolkit.using() rejects the option before acquiring.
+  it('(fixed in 1.3.0) using() rejects autoExtendThreshold >= ttl - 100 before acquiring: the lease stays free', async () => {
     const prefix = freshPrefix('lease-leak');
     const tk = pod({ ports: [redisPorts()[0]], keyPrefix: prefix });
     const probe = connect(redisPorts()[0]);
@@ -255,10 +257,10 @@ describe('1.1.0 lease pitfalls', () => {
       tk.using('admitter:E1', async () => void (ran = true), { ttl: 1_000, autoExtendThreshold: 950, retryCount: 0 }),
     ).rejects.toThrow(/autoExtendThreshold/);
     expect(ran).toBe(false);
-    expect(await probe.exists(`${prefix}:admitter:E1`)).toBe(1); // leaked: nobody else gets the lease for ~1 s
+    expect(await probe.exists(`${prefix}:admitter:E1`)).toBe(0);
     const other = pod({ ports: [redisPorts()[0]], keyPrefix: prefix });
-    await expect(other.acquire('admitter:E1', { ttl: 1_000, retryCount: 0 })).rejects.toBeInstanceOf(ConsensusError);
-    await waitFor('TTL expiry', async () => (await probe.exists(`${prefix}:admitter:E1`)) === 0, 3_000);
+    const lease = await other.acquire('admitter:E1', { ttl: 1_000, retryCount: 0 });
+    await lease.release();
   });
 });
 
