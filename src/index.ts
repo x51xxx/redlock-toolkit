@@ -847,10 +847,13 @@ export class RedlockToolkit<TClient extends RedisClientInput = RedisClient>
     routine: (signal: LockSignal) => Promise<T>,
     options?: Partial<LockOptions>,
   ): Promise<T> {
-    // Check what lock.using() would reject before taking the lock, so a bad option never holds it
-    const ttl = options?.ttl ?? this.defaultOptions.ttl;
+    // Check what lock.using() would reject before taking the lock, so a bad option never holds it. Resolve the
+    // values exactly as acquire() and Lock.using() do: acquire() spreads `options` over the defaults (an
+    // explicit `undefined` replaces the default), and Lock.using() then falls back to those merged options.
+    const merged = { ...this.defaultOptions, ...options };
+    const ttl = options?.ttl ?? merged.ttl;
     const threshold =
-      options?.autoExtendThreshold ?? this.defaultOptions.autoExtendThreshold;
+      options?.autoExtendThreshold ?? merged.autoExtendThreshold;
     if (threshold > 0 && threshold >= ttl - 100) {
       throw new Error(
         `autoExtendThreshold (${threshold}ms) must be at least 100ms less than TTL (${ttl}ms)`,

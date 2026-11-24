@@ -247,7 +247,8 @@ describe('admitter lease', () => {
 
 describe('lease pitfalls', () => {
   // Up to 1.2.0 the check ran only after acquiring, outside using()'s try/finally, and the lease stayed locked
-  // until its TTL. Since 1.3.0 toolkit.using() rejects the option before acquiring.
+  // until its TTL. Since 1.3.0 toolkit.using() rejects the option before acquiring. This test shows the lease
+  // is free afterwards; that acquire() is never called is pinned by tests/using-preflight.test.ts.
   it('(fixed in 1.3.0) using() rejects autoExtendThreshold >= ttl - 100 before acquiring: the lease stays free', async () => {
     const prefix = freshPrefix('lease-leak');
     const tk = pod({ ports: [redisPorts()[0]], keyPrefix: prefix });
