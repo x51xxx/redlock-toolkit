@@ -82,6 +82,43 @@ describe('auto-extension retries', () => {
   });
 });
 
+describe('auto-extension retry budget', () => {
+  let toolkit: RedlockToolkit | undefined;
+  afterEach(async () => {
+    await toolkit?.shutdown();
+    toolkit = undefined;
+  });
+
+  it('does not start a retry that a round as slow as the failed one would push past the threshold', async () => {
+    const clients = createMockRedisClients(3);
+    toolkit = new RedlockToolkit(
+      createTestRedlockToolkitConfig(clients, {
+        defaultLockOptions: { ttl: 3000, autoExtendThreshold: 100, retryCount: 0 },
+      }),
+    );
+    let extendCalls = 0;
+    for (const client of clients) {
+      client.evalsha.mockImplementation((hash: string) => {
+        if (hash !== SCRIPTS.extend.hash) return Promise.resolve(1);
+        extendCalls++;
+        // A node that answers slowly, then fails: each round takes ~250 ms
+        return new Promise((_, reject) => setTimeout(() => reject(new Error('connect ETIMEDOUT')), 250));
+      });
+    }
+
+    const seen = await toolkit.using('slow-down', async (signal) => {
+      const abortedAt = await new Promise<number>((resolve) =>
+        signal.addEventListener('abort', () => resolve(Date.now())),
+      );
+      return { left: signal.expiration - abortedAt, error: signal.error };
+    });
+
+    expect(seen.error).toBeInstanceOf(LockExtensionError);
+    expect(seen.left).toBeGreaterThanOrEqual(100);
+    expect(extendCalls).toBe(3); // one round on three nodes, no retry
+  });
+});
+
 describe('isTransientExtensionFailure', () => {
   const stats = (against: Error[]) => ({
     votesAgainst: new Map(against.map((e, i) => [{ id: i } as never, e])),

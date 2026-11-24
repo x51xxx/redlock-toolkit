@@ -120,6 +120,8 @@ export class AutoExtensionManager {
 
   /** Effective milliseconds before expiration at which to extend */
   private readonly threshold: number;
+  /** performance.now() when the latest extension round was sent */
+  private roundStartedAt = 0;
 
   constructor(private config: AutoExtensionConfig) {
     this._expiration = config.expiration;
@@ -287,6 +289,7 @@ export class AutoExtensionManager {
       }
 
       // Attempt to extend the lock
+      this.roundStartedAt = performance.now();
       const result = await this.config.extend(this.config.ttl);
 
       // Re-check stopped state after async operation
@@ -332,11 +335,14 @@ export class AutoExtensionManager {
   private retryIfTransient(error: Error): boolean {
     if (!this.config.isTransientFailure?.(error)) return false;
     if (!this.signal || this.signal.aborted) return false;
-    // Retries only spend the time above the absolute autoExtendThreshold: the signal is still aborted at
-    // least that long before expiration, so the routine keeps the same time to stop as in 1.2.0.
+    // Retries only spend the time above the absolute autoExtendThreshold. A retry starts only if, after its
+    // delay and a round as long as the one that just failed (a silent node makes that operationTimeout), more
+    // than autoExtendThreshold would still be left; so a retry does not push the abort later than a first
+    // round of the same length would have.
+    const lastRound = performance.now() - this.roundStartedAt;
     const spare = this.timeToExpiration - this.config.autoExtendThreshold;
-    const delay = extensionRetryDelay(spare);
-    if (spare <= delay) return false;
+    const delay = extensionRetryDelay(spare - lastRound);
+    if (spare <= delay + lastRound) return false;
     this.extensionTimer = setTimeout(() => {
       this.extensionTimer = undefined;
       if (this._stopped) return;
