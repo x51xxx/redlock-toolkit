@@ -24,7 +24,7 @@ Redis and Valkey nodes can be mixed in one Redlock set: the example systems also
 
 ## What has been tested
 
-Runs on the 1.3.0 branch, default (non-cluster) server configuration. "Real-server set" is the six real-server suites below plus `tests/node-redis-adapter.test.ts`, `tests/semaphore-late-grant.test.ts` and `tests/ported/` (180 tests):
+Runs on 1.3.0, default (non-cluster) server configuration. "Real-server set" is the six real-server suites below plus `tests/node-redis-adapter.test.ts`, `tests/semaphore-late-grant.test.ts` and `tests/ported/` (180 tests):
 
 | Server  | Version | Client | Suites | Result |
 |---------|---------|--------|--------|--------|
