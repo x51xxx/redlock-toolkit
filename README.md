@@ -50,7 +50,7 @@ await toolkit.shutdown(); // closes the connections the adapter opened; your cli
 - node-redis cluster clients (`createCluster()`) are rejected with `ConfigurationError`; use standalone clients, or an ioredis `Cluster` with hash-tagged resource names.
 - Replies are read as RESP2, the node-redis default.
 
-Tested against real Redis with node-redis 4.7, 5.12 and 6.4: the real-server suites run with `REDLOCK_TEST_CLIENT=redis4|redis5|redis` and `tests/node-redis-adapter.test.ts`.
+Tested against real Redis with node-redis 4.7, 5.12 and 6.4: `tests/real-redis.test.ts` and `tests/real-redis-semaphore-latch.test.ts` (67 tests) with `REDLOCK_TEST_CLIENT=redis4|redis5|redis`, plus `tests/node-redis-adapter.test.ts` and the node-redis cases in `tests/ported/`.
 
 ### Redis and Valkey
 
