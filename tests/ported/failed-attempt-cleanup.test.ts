@@ -8,14 +8,14 @@
  * types, and the clients (ioredis and node-redis; we do not support GLIDE). Real Redis, skipped when
  * unavailable.
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, afterAll } from 'vitest';
 import Redis from 'ioredis';
 import { createClient } from 'redis';
 import { randomBytes } from 'node:crypto';
 import RedlockToolkit, { RedlockToolkitError } from '../../src/index';
 import type { RedisClientInput } from '../../src/core/types';
 import { SCRIPTS } from '../../src/utils/scripts';
-import { isRedisAvailable } from '../real-redis-setup';
+import { startIsolatedRedis } from '../isolated-redis';
 import { startReplyDelayProxy, type ReplyDelayProxy } from './reply-delay-proxy';
 
 /** Long enough that a key left behind would still be there when checked */
@@ -32,8 +32,11 @@ const TEST_TIMEOUT_MS = 15_000;
 /** Databases on one server stand in for independent Redis nodes */
 const NODE_DATABASES = [8, 9, 10] as const;
 
-const host = process.env.REDLOCK_TEST_REDIS_HOST ?? 'localhost';
-const port = Number(process.env.REDLOCK_TEST_REDIS_PORT) || 6379;
+// Ours: these tests run SCRIPT FLUSH, which empties the script cache server-wide, so they get their own
+// redis-server instead of the shared test Redis (skipped without redis-server on PATH)
+const isolated = await startIsolatedRedis();
+const host = isolated?.host ?? '127.0.0.1';
+const port = isolated?.port ?? 0;
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const generateTestKey = (name: string) => `${name}-${randomBytes(4).toString('hex')}`;
@@ -108,7 +111,8 @@ const PRODUCERS: Record<string, Producer> = {
   },
 };
 
-const available = await isRedisAvailable();
+const available = isolated !== undefined;
+afterAll(() => isolated?.stop());
 
 /**
  * Known difference, kept as an expected failure (set AUDIT_SHOW_KNOWN_BUGS=1 to run it as a plain test):

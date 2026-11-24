@@ -7,7 +7,9 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import RedlockToolkit, { NodeRedisAdapter, isNodeRedisClient } from '../src/index';
 import { ConfigurationError } from '../src/core/errors';
+import Redis from 'ioredis';
 import { isRedisAvailable, createRedisClient, sleep } from './real-redis-setup';
+import { startIsolatedRedis } from './isolated-redis';
 
 const HOST = process.env.REDLOCK_TEST_REDIS_HOST ?? 'localhost';
 const PORT = Number(process.env.REDLOCK_TEST_REDIS_PORT) || 6379;
@@ -85,12 +87,27 @@ describe.skipIf(!available).each(['redis', 'redis5', 'redis4'])('node-redis adap
   });
 
   it('falls back to EVAL after the script cache is flushed', async () => {
-    const t = toolkit([await nodeClient()]);
-    await (await t.acquire('flush')).release();
-    await raw.script('FLUSH');
-    const lock = await t.acquire('flush');
-    expect(await raw.get(`nr-${RUN}-${pkg}:flush`)).toBe(lock.identifier);
-    await lock.release();
+    // SCRIPT FLUSH is server-wide: run it on a redis-server of its own, not the shared test Redis
+    const isolated = await startIsolatedRedis();
+    if (!isolated) return;
+    const c = lib.createClient({ socket: { host: isolated.host, port: isolated.port } });
+    c.on('error', () => {});
+    await c.connect();
+    const own = new Redis({ host: isolated.host, port: isolated.port });
+    try {
+      const t = toolkit([c]);
+      await (await t.acquire('flush')).release();
+      await own.script('FLUSH');
+      const lock = await t.acquire('flush');
+      expect(await own.get(`nr-${RUN}-${pkg}:flush`)).toBe(lock.identifier);
+      await lock.release();
+      await t.shutdown();
+      toolkits.splice(toolkits.indexOf(t), 1);
+    } finally {
+      if (c.isOpen) await (c.close ?? c.quit)!.call(c).catch(() => {});
+      own.disconnect();
+      await isolated.stop();
+    }
   });
 
   it('pub/sub: a waiter is woken by the release, well before its retry delay', async () => {
