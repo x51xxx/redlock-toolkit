@@ -25,7 +25,18 @@ npm install @trishchuk/redlock-toolkit
 pnpm add @trishchuk/redlock-toolkit
 ```
 
-**Requirements:** Node.js >= 18, Redis 3.2+, ioredis 4.x or 5.x
+**Requirements:** Node.js >= 18, Redis 3.2+ or Valkey, ioredis 4.x or 5.x
+
+### Redis and Valkey
+
+The toolkit runs on [Valkey](https://valkey.io/) unchanged: connect an ioredis client to a Valkey server and pass it in `clients`. Redis and Valkey nodes can share one Redlock set (tested with two Valkey nodes and one Redis node).
+
+| Server | Tested versions | Notes |
+|--------|-----------------|-------|
+| Redis  | requires 3.2+; 8.10 tested | |
+| Valkey | 8.1, 9.2 | Real-server suites on one node; example systems on three Valkey 9.2 nodes. Valkey 7.2, Valkey Cluster and the iovalkey client are not tested; Valkey GLIDE is not supported (ioredis API only). |
+
+See [Valkey](docs/valkey.md) for the test results, how to run the suites against Valkey, and server settings.
 
 ## Quick Start
 
@@ -207,6 +218,8 @@ pnpm run test:run       # Single run
 pnpm run test:coverage  # Coverage report
 ```
 
+The real-server suites connect to `localhost:6379` by default. Point them at a disposable Redis or Valkey with `REDLOCK_TEST_REDIS_HOST` / `REDLOCK_TEST_REDIS_PORT` (they run `FLUSHDB`), and point the example systems at already running nodes with `EXAMPLES_REDIS_PORTS=7101,7102,7103`. See [Valkey](docs/valkey.md#running-the-tests-against-valkey) for a Docker recipe.
+
 ## Examples
 
 Quick tours of the API (need a Redis on `localhost:6379`; override with `REDIS_HOST` / `REDIS_PORT`):
@@ -242,6 +255,7 @@ See [Example Systems](docs/example-systems.md) for details.
 - [Troubleshooting](docs/troubleshooting.md)
 - [AI Agent Guide](docs/ai-agent-guide.md)
 - [Example Systems](docs/example-systems.md)
+- [Valkey](docs/valkey.md)
 
 ## Contributing
 

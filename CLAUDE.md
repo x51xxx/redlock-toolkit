@@ -137,7 +137,7 @@ Tests organized by concern in `/tests`:
 
 ## Redis Requirements
 
-- Redis 3.2+ (for Lua script support)
+- Redis 3.2+ (for Lua script support), or Valkey (tested on 8.1 and 9.2 through ioredis; see `docs/valkey.md`). Valkey 7.2, Valkey Cluster and the iovalkey client are untested; Valkey GLIDE is not supported (ioredis API only)
 - Compatible with ioredis v4.x and v5.x
 - Designed for single-instance Redis nodes (one or many, per Redlock). Redis Cluster is only safe when every resource name carries a hash tag (e.g. `{order:42}`): the Lua scripts derive extra keys (`<key>:version`, `<key>:value`) and accept multiple KEYS, which otherwise fail with CROSSSLOT. The toolkit logs a warning when a Cluster client is detected.
 

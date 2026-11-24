@@ -34,7 +34,7 @@ For the full API surface, see [api-reference.md](./api-reference.md).
 |-------------|------------------------------------------|
 | Language    | TypeScript (strict mode, target ES2022)  |
 | Runtime     | Node.js                                  |
-| Data store  | Redis 3.2+ (Lua script support required) |
+| Data store  | Redis 3.2+ or Valkey (tested 8.1, 9.2; see [valkey.md](./valkey.md)); Lua scripts required |
 | Redis client| ioredis v4.x / v5.x                     |
 | Test runner | Vitest                                   |
 | Module      | CommonJS                                 |
