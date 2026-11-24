@@ -125,6 +125,63 @@ describe.skipIf(!available).each(['redis', 'redis5', 'redis4'])('node-redis adap
     expect(await c.sendCommand(['PING'])).toBe('PONG');
   });
 
+  it('survives a killed subscriber connection: no crash, and waiting works again', async () => {
+    const t = toolkit([await nodeClient()], { pubSub: { enabled: true } });
+    const first = await t.acquire('killed');
+    const waiter = t.acquire('killed', { retryCount: 1, retryDelay: 300, retryJitter: 0 }).catch(() => null);
+    await sleep(100);
+    const list = (await raw.client('LIST')) as string;
+    const subscribers = list
+      .split('\n')
+      .filter((line) => line.includes(` db=${DB} `) && / sub=[1-9]/.test(line))
+      .map((line) => /\bid=(\d+)/.exec(line)![1]);
+    expect(subscribers.length).toBeGreaterThan(0);
+    for (const id of subscribers) await raw.client('KILL', 'ID', id);
+    await first.release();
+    await (await waiter)?.release();
+
+    // node-redis reconnects and resubscribes; a later waiter is still woken by the release
+    await sleep(500);
+    const holder = await t.acquire('killed');
+    const started = Date.now();
+    const next = t.acquire('killed', { retryCount: 3, retryDelay: 2000, retryJitter: 0 });
+    await sleep(150);
+    await holder.release();
+    await (await next).release();
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
+  it('delivers a message once when a channel is subscribed twice', async () => {
+    const adapter = new NodeRedisAdapter((await nodeClient()) as never);
+    const got: string[] = [];
+    adapter.on('message', (_channel: string, message: string) => got.push(message));
+    const channel = `nr-${RUN}-${pkg}:twice`;
+    await adapter.subscribe(channel);
+    await adapter.subscribe(channel);
+    await raw.publish(channel, 'hello');
+    await sleep(100);
+    expect(got).toEqual(['hello']);
+    await adapter.close();
+  });
+
+  it('shutdown() also closes what adapters for pubSub.subscriberClients opened', async () => {
+    const main = await nodeClient();
+    const subscriberClient = await nodeClient();
+    const before = await connectionCount();
+    const t = toolkit([main], { pubSub: { enabled: true, subscriberClients: [subscriberClient] } });
+    const holder = await t.acquire('sub-own');
+    const waiter = t.acquire('sub-own', { retryCount: 1, retryDelay: 300, retryJitter: 0 }).catch(() => null);
+    await sleep(100);
+    expect(await connectionCount()).toBeGreaterThan(before);
+    await holder.release();
+    await (await waiter)?.release();
+    await t.shutdown();
+    toolkits.splice(toolkits.indexOf(t), 1);
+    for (let i = 0; i < 40 && (await connectionCount()) !== before; i++) await sleep(50);
+    expect(await connectionCount()).toBe(before);
+    expect(subscriberClient.isOpen).toBe(true);
+  });
+
   it('runs semaphores and latches', async () => {
     const t = toolkit([await nodeClient()], { pubSub: { enabled: true } });
     const permit = await t.acquireSemaphore('sem', { maxPermits: 2 });

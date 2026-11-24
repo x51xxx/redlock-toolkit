@@ -27,6 +27,7 @@ export interface NodeRedisClientLike {
     listener: (message: string, channel: string) => void,
   ): Promise<unknown>;
   unsubscribe(channel?: string): Promise<unknown>;
+  on(event: "error", listener: (error: Error) => void): unknown;
   options?: {
     url?: string;
     socket?: { host?: string; port?: number; path?: string };
@@ -109,6 +110,17 @@ export class NodeRedisAdapter extends EventEmitter {
 
   private subscriberConnection: NodeRedisClientLike | null = null;
   private subscriberReady: Promise<NodeRedisClientLike> | null = null;
+  /** Channels with a node-redis callback, so a repeated subscribe() does not deliver messages twice */
+  private readonly channels = new Set<string>();
+
+  /**
+   * Socket errors on connections the adapter opened. node-redis reconnects on its own; without a listener an
+   * `error` event would be thrown and could end the process. Forwarded as the adapter's `error` event when
+   * someone listens for it.
+   */
+  private readonly onConnectionError = (error: Error): void => {
+    if (this.listenerCount("error") > 0) this.emit("error", error);
+  };
 
   /**
    * @param client a node-redis standalone client
@@ -128,6 +140,7 @@ export class NodeRedisAdapter extends EventEmitter {
       );
     }
     this.options = hostAndPort(client);
+    if (owned) client.on("error", this.onConnectionError);
   }
 
   private async command<T = unknown>(
@@ -191,19 +204,28 @@ export class NodeRedisAdapter extends EventEmitter {
   async subscribe(...channels: string[]): Promise<number> {
     const subscriber = await this.subscriberClient();
     for (const channel of channels) {
-      await subscriber.subscribe(channel, (message, from) => {
-        this.emit("message", from ?? channel, message);
-      });
+      if (this.channels.has(channel)) continue;
+      this.channels.add(channel);
+      try {
+        await subscriber.subscribe(channel, (message, from) => {
+          this.emit("message", from ?? channel, message);
+        });
+      } catch (error) {
+        this.channels.delete(channel);
+        throw error;
+      }
     }
-    return channels.length;
+    return this.channels.size;
   }
 
   async unsubscribe(...channels: string[]): Promise<number> {
     const subscriber = this.subscriberConnection;
-    if (!subscriber?.isOpen) return 0;
+    if (channels.length === 0) this.channels.clear();
+    for (const channel of channels) this.channels.delete(channel);
+    if (!subscriber?.isOpen) return this.channels.size;
     if (channels.length === 0) await subscriber.unsubscribe();
     for (const channel of channels) await subscriber.unsubscribe(channel);
-    return channels.length;
+    return this.channels.size;
   }
 
   /** A new adapter over a duplicate connection; it opens on first use and `close()` closes it. */
@@ -216,6 +238,7 @@ export class NodeRedisAdapter extends EventEmitter {
     const subscriber = this.subscriberConnection;
     this.subscriberConnection = null;
     this.subscriberReady = null;
+    this.channels.clear();
     if (subscriber) await closeClient(subscriber).catch(() => undefined);
     if (this.owned) await closeClient(this.client).catch(() => undefined);
   }
@@ -232,6 +255,7 @@ export class NodeRedisAdapter extends EventEmitter {
   private subscriberClient(): Promise<NodeRedisClientLike> {
     if (!this.subscriberReady) {
       const connection = this.client.duplicate();
+      connection.on("error", this.onConnectionError);
       this.subscriberConnection = connection;
       this.subscriberReady = connection
         .connect()

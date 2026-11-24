@@ -109,6 +109,8 @@ import {
  */
 export class RedlockToolkit extends EventEmitter implements ILockToolkit {
   private readonly clients: RedisClient[];
+  /** `pubSub.subscriberClients`, with node-redis clients wrapped */
+  private readonly subscriberClients?: RedisClient[];
   private readonly config: Required<Omit<RedlockToolkitConfig, "clients">> & {
     clients: RedisClient[];
   };
@@ -135,6 +137,8 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
     this.validateConfig(config);
 
     this.clients = config.clients.map(toToolkitClient);
+    this.subscriberClients =
+      config.pubSub?.subscriberClients?.map(toToolkitClient);
     this.logger = LoggerFactory.create(config.logger);
     this.consensusManager = new ConsensusManager(this.logger);
     this.cacheManager = new CacheManager();
@@ -175,8 +179,7 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
     if (config.pubSub?.enabled) {
       this.pubSubManager = new PubSubManager({
         clients: this.clients,
-        subscriberClients:
-          config.pubSub.subscriberClients?.map(toToolkitClient),
+        subscriberClients: this.subscriberClients,
         keyPrefix: this.config.keyPrefix as string,
         logger: this.logger,
       });
@@ -1300,7 +1303,7 @@ export class RedlockToolkit extends EventEmitter implements ILockToolkit {
 
     // Close the connections node-redis adapters opened themselves (never the user's clients)
     await Promise.all(
-      this.clients.map((client) =>
+      [...this.clients, ...(this.subscriberClients ?? [])].map((client) =>
         (client as unknown) instanceof NodeRedisAdapter
           ? (client as unknown as NodeRedisAdapter).close()
           : undefined,
