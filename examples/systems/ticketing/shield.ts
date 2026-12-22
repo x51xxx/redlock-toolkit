@@ -13,8 +13,9 @@ import { acquireOrClassify } from '../shared/lock-failure';
 /**
  * Recommended toolkit config for the shield (pass it with your clients when building the toolkit).
  *  - ttl 3 s: longer than the whole hold transaction budget (pool wait ≤ 500 ms + statement_timeout 1.5 s);
- *  - retryCount 0: with library retries a busy seat surfaces as LockTimeoutError without votes and classifies
- *    as "degraded" (see holds.test.ts, "retryCount: 2 …"); split rounds are retried by acquireOrClassify instead;
+ *  - retryCount 0: a taken seat is an answer, not a reason to wait: a loser that retries gets the lock after the
+ *    winner and only spends a transaction to hear "taken" (holds.test.ts, "hot seat with library retries …").
+ *    Split rounds are retried separately by the library (splitRetries);
  *  - operationTimeout 300 ms: a failed acquire waits for every node, so a blackholed node costs each "busy"
  *    answer this long until its breaker opens;
  *  - failureThreshold 20 / resetTimeout 5 s: tolerate bursts, come back fast.
@@ -29,7 +30,7 @@ export type ShieldResult = Lock | 'busy' | 'degraded';
 
 export interface ShieldOptions {
   ttlMs?: number;
-  /** Extra attempts for split rounds only (3 nodes). 0 on a single node. Default 2. */
+  /** Library retries for split rounds only (3 nodes; a single node never splits). Default 2. */
   splitRetries?: number;
   /** Replaces the acquire step. Exists so a test can plug in a naive variant (library retries) and compare. */
   acquire?: (toolkit: RedlockToolkit, keys: string[]) => Promise<ShieldResult>;

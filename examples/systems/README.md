@@ -15,7 +15,7 @@
 | [`latch-fan-in/`](latch-fan-in/) | Latch як тригер fan-in, ідемпотентний фінальний крок і reconciler | 5 (у роботі) |
 
 Спільне:
-- [`shared/lock-failure.ts`](shared/lock-failure.ts) — як у 1.1.0 відрізнити «зайнято», «розділ голосів» і «Redis недоступний» (`classify`, `acquireOrClassify`). У 1.2.0 бібліотека робить це сама: `ConsensusError.kind` (`busy` / `split` / `unavailable`), `isResourceLocked()` і `splitRetries` для розділених раундів. Тести: [`shared/lock-failure.test.ts`](shared/lock-failure.test.ts).
+- [`shared/lock-failure.ts`](shared/lock-failure.ts) — тонка обгортка, яка зводить помилки `acquire()` до `busy` або `degraded` (`classify`, `acquireOrClassify`). Саму класифікацію з 1.2.0 робить бібліотека: `ConsensusError.kind` (`busy` / `split` / `unavailable`), `isResourceLocked()` і `splitRetries` для розділених раундів. Тести: [`shared/lock-failure.test.ts`](shared/lock-failure.test.ts).
 - [`harness/redis.ts`](harness/redis.ts) — лише для тестів: toolkit «як у окремого пода», модель мережевого розкиду (`jitterMs`), унікальні префікси ключів.
 
 ## Запуск

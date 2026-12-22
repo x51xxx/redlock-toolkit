@@ -205,25 +205,28 @@ describe('Redis unavailable: the shield degrades, Postgres keeps the invariant',
     console.log('[shield node down] 100 requests on 4 seats:', tally(results));
   });
 
-  it('2 of 3 nodes down under contention: invariant holds; outcomes are a mix of degraded and busy (pinned below)', async () => {
+  it('2 of 3 nodes down under contention: invariant holds and every request takes the degraded path, never a false busy', async () => {
     const [live] = redisPorts();
     const pods = Array.from({ length: 10 }, () =>
       env.pod({ ports: [live, deadRedisPort(), deadRedisPort()], jitterMs: 3, degradedLimit: 2, circuitBreaker: { failureThreshold: 3, resetTimeout: 5_000, operationTimeout: 300 } }),
     );
     const results = await degradedRound(pods);
-    for (const r of results) if (r.ok) expect(r.path).toBe('degraded');
+    for (const r of results) {
+      if (r.ok) expect(r.path).toBe('degraded');
+      else expect(['taken', 'limited']).toContain(r.reason);
+    }
     console.log('[2 of 3 nodes down] 100 requests on 4 seats:', tally(results));
   });
 
-  it('2 of 3 nodes down: a key present on the surviving node classifies as busy, not degraded (a lone survivor still answers "taken")', async () => {
+  it('2 of 3 nodes down: a key present on the surviving node classifies as degraded, not busy (one "taken" cannot outvote two dead nodes)', async () => {
     const [live] = redisPorts();
     // Another pod's in-flight attempt left its key on the only reachable node.
     const other = env.pod({ ports: [live], shield: { splitRetries: 0 } });
     await other.toolkit.acquire(seatKey(EVENT, SEATS[0]), { ttl: 3_000, retryCount: 0 });
     const p = env.pod({ ports: [live, deadRedisPort(), deadRedisPort()], circuitBreaker: { failureThreshold: 3, resetTimeout: 5_000, operationTimeout: 300 } });
     const err = await p.toolkit.acquire(seatKey(EVENT, SEATS[0]), { retryCount: 0 }).catch((e) => e);
-    expect(await classify(err)).toBe('busy');
-    expect(await p.inventory.holdSeats({ eventId: EVENT, seatIds: [SEATS[0]], userId: 'u', idempotencyKey: 'k' })).toEqual({ ok: false, reason: 'busy' });
+    expect(classify(err)).toBe('degraded');
+    expect(await p.inventory.holdSeats({ eventId: EVENT, seatIds: [SEATS[0]], userId: 'u', idempotencyKey: 'k' })).toMatchObject({ ok: true, path: 'degraded' });
   });
 });
 
@@ -304,7 +307,7 @@ describe('lock expires mid-transaction: Postgres is the guard', () => {
   });
 });
 
-describe('library retryCount > 0 breaks the shield (1.1.0 behaviour, pinned)', () => {
+describe('library retryCount > 0 in front of the shield', () => {
   const SEAT = seatId('A', 1, 1);
   beforeEach(() => seedSeats(env.admin, EVENT, 'A', 1, 4));
 
@@ -313,21 +316,21 @@ describe('library retryCount > 0 breaks the shield (1.1.0 behaviour, pinned)', (
     try {
       return await tk.acquire(keys, { ttl: 3_000, retryCount: 2, retryDelay: 10, retryJitter: 0 });
     } catch (err) {
-      return (await classify(err)) === 'degraded' ? 'degraded' : 'busy';
+      return classify(err) === 'degraded' ? 'degraded' : 'busy';
     }
   };
 
-  it('retryCount: 2 — a shield-locked seat surfaces as LockTimeoutError, classifies as degraded, and the request bypasses the shield into Postgres', async () => {
+  it('retryCount: 2 — a shield-locked seat surfaces as LockTimeoutError that still says busy, so the request does not bypass the shield', async () => {
     const holder = env.pod();
     await holder.toolkit.acquire(seatKey(EVENT, SEAT), { ttl: 3_000, retryCount: 0 }); // someone mid-transaction
     await sleep(50); // let the holder's third write land (acquire returns at quorum)
     const naive = env.pod({ shield: { acquire: naiveAcquire } });
     const err = await naive.toolkit.acquire(seatKey(EVENT, SEAT), { retryCount: 2, retryDelay: 10, retryJitter: 0 }).catch((e) => e);
     expect(err).toBeInstanceOf(LockTimeoutError);
-    expect(await classify(err)).toBe('degraded');
-    // The seat is free in Postgres (the holder never got there), so the bypassing request even wins it.
-    expect(await naive.inventory.holdSeats({ eventId: EVENT, seatIds: [SEAT], userId: 'n', idempotencyKey: 'n' })).toMatchObject({ ok: true, path: 'degraded' });
-    // The same situation with retryCount 0 + classify: "busy", Postgres untouched.
+    expect(classify(err)).toBe('busy');
+    // On 1.1.0 this error carried no cause, classified as degraded, and the request went around the shield.
+    expect(await naive.inventory.holdSeats({ eventId: EVENT, seatIds: [SEAT], userId: 'n', idempotencyKey: 'n' })).toEqual({ ok: false, reason: 'busy' });
+    // The same answer with retryCount 0, without the two pointless waits.
     const proper = env.pod();
     expect(await proper.inventory.holdSeats({ eventId: EVENT, seatIds: [seatId('A', 1, 2)], userId: 'p', idempotencyKey: 'p0' })).toMatchObject({ ok: true });
     await holder.toolkit.acquire(seatKey(EVENT, seatId('A', 1, 3)), { ttl: 3_000, retryCount: 0 });
@@ -335,7 +338,7 @@ describe('library retryCount > 0 breaks the shield (1.1.0 behaviour, pinned)', (
     expect(await proper.inventory.holdSeats({ eventId: EVENT, seatIds: [seatId('A', 1, 3)], userId: 'p', idempotencyKey: 'p' })).toEqual({ ok: false, reason: 'busy' });
   });
 
-  it('hot seat with library retries: losers reach Postgres instead of being turned away by the shield (measured)', async () => {
+  it('hot seat with library retries: a loser that outwaits the winner reaches Postgres, most are still turned away by the shield (measured)', async () => {
     const reachedDb = (rs: HoldResult[]) => rs.filter((r) => r.ok || r.reason === 'taken').length;
     const naivePods = Array.from({ length: 10 }, () => env.pod({ jitterMs: 3, shield: { acquire: naiveAcquire } }));
     const naive = await burst(naivePods, Array.from({ length: 100 }, () => ({ seatIds: [seatId('A', 1, 1)] })));
@@ -345,7 +348,9 @@ describe('library retryCount > 0 breaks the shield (1.1.0 behaviour, pinned)', (
     );
     for (const rs of [naive, proper]) expect(rs.filter((r) => r.ok).length).toBeLessThanOrEqual(1);
     console.log(`[retryCount 2 vs 0] 100 requests on one seat — reached Postgres: retryCount 2 → ${reachedDb(naive)}, retryCount 0 + classify → ${reachedDb(proper)}`, tally(naive), tally(proper));
-    expect(reachedDb(naive)).toBeGreaterThan(reachedDb(proper));
+    // On 1.1.0 all 100 went around the shield. The two counts are close now (5–11 vs 1–7 in eight runs), so only the bound is asserted.
+    expect(reachedDb(naive)).toBeLessThan(50);
+    expect(reachedDb(proper)).toBeLessThan(50);
   });
 });
 

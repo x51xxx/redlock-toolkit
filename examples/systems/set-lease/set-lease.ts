@@ -9,10 +9,10 @@
  *    AB/BA deadlock and no half-held set (sorting is not needed for that; it only makes keys and status stable);
  *  - the identifier is meaningful (`owner:task:uuid`): getStatus() shows WHICH worker holds a resource; the random
  *    suffix is mandatory, two acquires with the same identifier are one owner to the library;
- *  - LockSignal (1.1.0 is not a real AbortSignal) is bridged to an AbortSignal for fetch / LLM SDKs;
+ *  - LockSignal (not a real AbortSignal, still so in 1.3.0) is bridged to an AbortSignal for fetch / LLM SDKs;
  *  - `checkpoint()` before each irreversible step; and a final check after the work returns, because using()
- *    in 1.1.0 returns the routine's result even when the lease was lost midway;
- *  - busy vs degraded via shared `acquireOrClassify` (retryCount 0 + split retries), then getStatus() for holders.
+ *    returns the routine's result even when the lease was lost midway;
+ *  - busy vs degraded via shared `acquireOrClassify` (retryCount 0, split rounds retried by the library), then getStatus() for holders.
  */
 import { randomUUID } from 'node:crypto';
 import type RedlockToolkit from '../../../src/index';
@@ -136,7 +136,7 @@ export async function runUnderSetLease<T>(
         bridge.detach();
       }
     });
-    // using() returned normally — in 1.1.0 that does NOT mean the lease survived.
+    // using() returned normally — that does NOT mean the lease survived.
     if (signal.aborted) return { status: 'lease-lost', identifier, error: signal.reason, passed, value };
     return { status: 'done', value, identifier, extensions: lock.extensions };
   } catch (error) {

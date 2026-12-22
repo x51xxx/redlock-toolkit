@@ -142,7 +142,7 @@ describe('video fan-in on 3 Redis nodes: latch as the trigger, store as the trut
     console.log(`[redelivery] ${3 * K} deliveries, outcomes=${JSON.stringify(outcomes)}`);
   });
 
-  it('1.1.0 default random eventId: a redelivered message counts again and the latch completes while chunks are missing; the verifying final step refuses, the reconciler publishes later', async () => {
+  it('1.3.0 default random eventId: a redelivered message counts again and the latch completes while chunks are missing; the verifying final step refuses, the reconciler publishes later', async () => {
     const keyPrefix = freshPrefix('fanin');
     const store = new FakeObjectStore();
     const toolkit = pod({ keyPrefix });
@@ -169,7 +169,7 @@ describe('video fan-in on 3 Redis nodes: latch as the trigger, store as the trut
     expect(store.createdCount(outputKey('early'))).toBe(1);
   });
 
-  it('1.1.0 default random eventId without verification: the early trigger publishes a video with missing chunks, and the marker then makes it permanent', async () => {
+  it('1.3.0 default random eventId without verification: the early trigger publishes a video with missing chunks, and the marker then makes it permanent', async () => {
     const keyPrefix = freshPrefix('fanin');
     const store = new FakeObjectStore();
     const [svc] = services([pod({ keyPrefix })], store, { stableEventIds: false, verifyBeforeMux: false });

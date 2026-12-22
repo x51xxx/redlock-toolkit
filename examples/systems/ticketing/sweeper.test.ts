@@ -153,7 +153,7 @@ describe('sweeper lease', () => {
     const dbError = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
     const err = await p.toolkit.using('some-lease', async () => { throw dbError; }, { ttl: 2_000, autoExtendThreshold: 700 }).catch((e) => e);
     expect(err).toBe(dbError); // using() rethrows the routine's error unchanged…
-    expect(await classify(err)).toBe('degraded'); // …so "classify whatever using() threw" would treat a Postgres error as a Redis outage
+    expect(classify(err)).toBe('degraded'); // …so "classify whatever using() threw" would treat a Postgres error as a Redis outage
   });
 
   it('a held lease makes other pods skip the round (busy), not sweep', async () => {

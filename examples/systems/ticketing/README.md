@@ -1,6 +1,6 @@
 # Продаж квитків: Postgres тримає інваріанти, Redis-лок — лише щит
 
-Робоча система, на якій стоїть стаття [«Лок — це щит, а не гарантія»](https://trishchuk.com/projects/redlock-toolkit/). Справжній Postgres 18, три справжні Redis-ноди, справжні транзакції через `pg.Pool`, бібліотека з робочого дерева (`src/`, 1.1.0). PSP — чесна in-memory заміна з тією семантикою, на яку спирається дизайн ([`fake-psp.ts`](fake-psp.ts)).
+Робоча система, на якій стоїть стаття [«Лок — це щит, а не гарантія»](https://trishchuk.com/projects/redlock-toolkit/). Справжній Postgres 18, три справжні Redis-ноди, справжні транзакції через `pg.Pool`, бібліотека з робочого дерева (`src/`, 1.3.0). PSP — чесна in-memory заміна з тією семантикою, на яку спирається дизайн ([`fake-psp.ts`](fake-psp.ts)).
 
 Кожне твердження нижче має свій тест. Назви тестів — це і є твердження.
 
@@ -79,7 +79,7 @@ flowchart LR
 
 | Де | Виклик | Опції | Чому |
 |---|---|---|---|
-| Щит | `acquireOrClassify(toolkit, keys, { ttl, splitRetries })` → `lock.release()` | `ttl: 3000`, `retryCount: 0` (примусово), `splitRetries: 2` на трьох нодах, `0` на одній | TTL має бути більшим за бюджет транзакції: очікування з'єднання з пулу (у продакшені ≤ 500 мс через `connectionTimeoutMillis`) плюс кілька коротких запитів, кожен під `statement_timeout` 1,5 с. Це налаштування, а не гарантія: якщо транзакція переживе TTL, захистить база (тести «A stalls…»). Тестові пули чекають до 2 с, щоб GA-сплеск не падав на очікуванні. Бібліотечний retry ламає класифікацію (тест нижче). Повтор лише розділених раундів прибирає раунди без переможця. `using()` і auto-extension для 3 с не потрібні |
+| Щит | `acquireOrClassify(toolkit, keys, { ttl, splitRetries })` → `lock.release()` | `ttl: 3000`, `retryCount: 0` (примусово), `splitRetries: 2` на трьох нодах, `0` на одній | TTL має бути більшим за бюджет транзакції: очікування з'єднання з пулу (у продакшені ≤ 500 мс через `connectionTimeoutMillis`) плюс кілька коротких запитів, кожен під `statement_timeout` 1,5 с. Це налаштування, а не гарантія: якщо транзакція переживе TTL, захистить база (тести «A stalls…»). Тестові пули чекають до 2 с, щоб GA-сплеск не падав на очікуванні. `retryCount` змушує невдах чекати на чужий лок (тест нижче). Розділені раунди бібліотека повторює сама (`splitRetries`). `using()` і auto-extension для 3 с не потрібні |
 | Конфіг щита | `SHIELD_TOOLKIT_CONFIG` | `circuitBreaker: { failureThreshold: 20, resetTimeout: 5000, operationTimeout: 300 }` | Невдале захоплення чекає відповіді всіх нод, тож нода-blackhole коштує кожному «зайнято» `operationTimeout`, поки не відкриється breaker |
 | Sweeper | `toolkit.acquire(lease)` → `lock.using(routine, { ttl, autoExtendThreshold })` | `ttl: 30000`, `autoExtendThreshold: 10000` (тести: 600/300 і 3000/1000), `retryCount: 0` | `toolkit.using()` — це те саме `acquire` + `lock.using`, але розділене: інакше помилка Postgres усередині рутини класифікується як `degraded` (тест нижче). `autoExtendThreshold < ttl − 100`, інакше `Lock.using` кидає вже після захоплення |
 | GA, оплати, скасування | — | — | Redis не потрібен: `CHECK`, row lock і дедуплікація в Postgres роблять це сильніше |
@@ -95,7 +95,7 @@ flowchart LR
 | Місце не продане двічі | Один `status`, `FOR UPDATE NOWAIT`, умовний `UPDATE`, `hold_id` у кожному `WHERE` | `3 nodes + split retries, 10 pods, jitter 0–3 ms: every seat is held by at most one hold and losers get "unavailable"; an unwon seat is provably free`; `1 node, 10 pods: every seat is held by exactly one hold` |
 | …і групи не половинчасті | Multi-key лок + «оновлено рівно N рядків, інакше ROLLBACK» | `no seat ends up in two holds and no hold is partial (every winner owns exactly its seats, losers own nothing)` |
 | …навіть коли щит пропустив двох | Postgres, не Redis | `A stalls after locking the rows, its shield lock (TTL 500 ms) expires, B passes the shield and loses on FOR UPDATE NOWAIT`; `A stalls before locking the rows, its shield lock (TTL 500 ms) expires, B takes the shield and the seat; A then loses on the conditional UPDATE`; `stress: shield TTL 150 ms, transactions sleeping 0–250 ms, staggered overlapping groups — never a seat in two holds, never a partial hold` |
-| …і коли Redis лежить | `degraded` → база напряму під лімітером | `single shield node down: every request classifies degraded, goes to Postgres behind the per-pod limiter, and each seat still gets at most one hold`; `2 of 3 nodes down under contention: invariant holds; outcomes are a mix of degraded and busy (pinned below)` |
+| …і коли Redis лежить | `degraded` → база напряму під лімітером | `single shield node down: every request classifies degraded, goes to Postgres behind the per-pod limiter, and each seat still gets at most one hold`; `2 of 3 nodes down under contention: invariant holds and every request takes the degraded path, never a false busy` |
 | GA не продана понад місткість | `CHECK (held + sold <= capacity)` на кожному bucket | `concurrent holds asking for 10× the capacity: held never exceeds capacity, the successful holds add up to exactly what the DB holds, and nothing is refused while it would still fit`; `the CHECK rejects an oversell even from buggy code that skips the conditional UPDATE` |
 | Невдала оплата повертає інвентар рівно раз | Та сама дедуплікація + умовне звільнення по `hold_id` | `a failed payment releases the paying seats and GA quantity once (duplicate is a no-op) and another buyer can take them; a repeated checkout returned the same order and intent` |
 | Повторний запит не створює другий hold | `holds.idempotency_key UNIQUE`, вставка першою в транзакції | `a replay with the same key returns the same hold; the same key with other seats is rejected`; `concurrent duplicates through the shield produce one hold; …`; `concurrent duplicates without the shield (straight to Postgres) all receive the same single hold: …`; `concurrent duplicates of one GA hold (same idempotency key) allocate the quantity once` |
@@ -113,46 +113,46 @@ flowchart LR
 
 Прогін на macOS, Redis 8.10 (`redis-server` з `PATH`) і Postgres 18 на loopback. Jitter — модель мережевого розкиду: кожен `evalsha`/`eval` пода затримується на випадкові 0–3 (або 0–1) мс (`harness/redis.ts`). Без jitter один процес шле команди на всі ноди в однаковому порядку, і розділів не буває. Безпеку в кожному раунді перевіряє `expect`: двох переможців на місці не було жодного разу.
 
-**Одне гаряче місце, частка раундів без переможця** (`EXAMPLES_FULL_BENCH=1`, 200 раундів на клітинку; тест `one hot seat: rate of rounds with NO winner — …`). Обидва рядки з jitter — діапазони кількох повних прогонів:
+**Одне гаряче місце, частка раундів без переможця** (`EXAMPLES_FULL_BENCH=1`, 200 раундів на клітинку; тест `one hot seat: rate of rounds with NO winner — …`). Діапазони трьох повних прогонів на 1.3.0:
 
 | Конфігурація | 3 претенденти | 10 | 100 |
 |---|---:|---:|---:|
-| 3 ноди, `retryCount: 0`, jitter 0–3 мс | 14,5–17,0% | 46,0–51,0% | 53,5–62,0% |
-| 3 ноди, `retryCount: 0`, jitter 0–1 мс | 7,0–12,0% | 22,5–24,0% | 18,0–23,0% |
-| 3 ноди + повтор лише розділених раундів (обидва jitter) | 0% | 0% | 0% |
+| 3 ноди, `splitRetries: 0`, jitter 0–3 мс | 14,0–15,0% | 41,5–54,0% | 53,5–59,0% |
+| 3 ноди, `splitRetries: 0`, jitter 0–1 мс | 4,5–10,5% | 23,0–24,5% | 20,5–24,5% |
+| 3 ноди, `splitRetries: 2`, типове значення (обидва jitter) | 0% | 0% | 0–0,5% |
 | 1 нода | 0% | 0% | 0% |
 
-Короткий прогін за замовчуванням (20 раундів, лише jitter 0–3 мс) дає той самий порядок: 0–15% / 40–65% / 45–60%.
+Короткий прогін за замовчуванням (20 раундів, лише jitter 0–3 мс) дає той самий порядок: 10–15% / 35–60% / 45–70%.
 
 **Групи по 2–4 сусідні місця з ряду на 12, скільки груп розсаджено за раунд** (тест `overlapping groups …: groups seated per round …`):
 
 | Конфігурація | 10 претендентів, 0–3 мс | 100, 0–3 мс | 10, 0–1 мс | 100, 0–1 мс |
 |---|---:|---:|---:|---:|
-| 3 ноди, `retryCount: 0` | 2,49 | 1,72 | 2,69 | 2,73 |
-| 3 ноди + повтор розділених раундів | 3,04 | 4,13 | 2,94 | 4,08 |
-| 1 нода | 3,00 | 3,94 | 2,94 | 3,96 |
+| 3 ноди, `splitRetries: 0` | 2,38–2,52 | 1,68–1,84 | 2,60–2,71 | 2,62–2,81 |
+| 3 ноди, `splitRetries: 2` | 3,04–3,06 | 4,14–4,22 | 2,86–3,02 | 4,03–4,12 |
+| 1 нода | 2,87–2,97 | 3,91–4,05 | 2,96–2,98 | 3,85–4,03 |
 
-**Від початку до кінця, через `holdSeats` і Postgres**: 50 вільних місць (`EXAMPLES_FULL_BENCH=1`; короткий прогін — 20), по 10 претендентів на кожне, jitter 0–3 мс. Без повтору розділених раундів **25–55%** вільних місць лишилися непроданими (усім показали «зайнято»; діапазон кількох прогонів обох розмірів); з повтором і на одній ноді — 0%.
+**Від початку до кінця, через `holdSeats` і Postgres**: 50 вільних місць (`EXAMPLES_FULL_BENCH=1`; короткий прогін — 20), по 10 претендентів на кожне, jitter 0–3 мс. Без повтору розділених раундів **42–64%** вільних місць лишилися непроданими (усім показали «зайнято»; діапазон шести прогонів обох розмірів); з повтором і на одній ноді — 0%.
 
-**Інше з прогонів** (діапазони кількох запусків):
+**Інше з прогонів** (діапазони восьми запусків на 1.3.0, якщо не вказано інше):
 
 | Що | Результат |
 |---|---|
-| Гаряче місце, 200 запитів на 4 місця, 10 подів | 4 переможці; 182–196 відбито щитом (`busy`), 0–14 дійшли до бази й програли (`taken`) |
-| Те саме з бібліотечним `retryCount: 2` (100 запитів на одне місце) | до Postgres дійшли **100 із 100**; з `retryCount: 0` + `classify` — 3–6 |
-| Нода щита лежить, 100 запитів, лімітер 2 на под | 4 переможці (`degraded`), 17–31 `taken`, 65–79 `limited` |
-| 2 з 3 нод лежать | 4 переможці (`degraded`), 49–72 `busy`, решта — `taken` і `limited` (у прогонах із 63–72 `busy`: 15–22 `taken`, 8–18 `limited`) |
-| GA на 100 місць, 300 запитів на 1354 квитки | зайнято рівно 100, залишок 0, 27–32 успішних hold-и |
-| GA як 100 рядків-одиниць зі `SKIP LOCKED`, те саме навантаження | здебільшого теж рівно 100 і 0 хибних відмов; в одному з чотирьох прогонів зайнято 99, 1 місце лишилось вільним, 33 запити відхилено, хоча вони вмістилися б у залишок |
-| Sweeper, 220 протухлих hold-ів, 6 подів | 1–3 раунди (у першому буває 0 переможців lease через розділ голосів), 8 пакетів, кожен hold рівно раз |
+| Гаряче місце, 200 запитів на 4 місця, 10 подів | 4 переможці; 188–196 відбито щитом (`busy`), 0–8 дійшли до бази й програли (`taken`) |
+| Те саме з бібліотечним `retryCount: 2` (100 запитів на одне місце) | до Postgres дійшли 5–11; з `retryCount: 0` — 1–7. На 1.1.0 доходили **100 із 100** |
+| Нода щита лежить, 100 запитів, лімітер 2 на под | 4 переможці (`degraded`), 18–33 `taken`, 63–78 `limited` |
+| 2 з 3 нод лежать | 4 переможці (`degraded`), 19–31 `taken`, 65–77 `limited`, хибного `busy` немає |
+| GA на 100 місць, 300 запитів на 1354 квитки | зайнято рівно 100, залишок 0, 34–35 успішних hold-ів |
+| GA як 100 рядків-одиниць зі `SKIP LOCKED`, те саме навантаження | здебільшого теж рівно 100 і 0 хибних відмов; в одному з 15 прогонів зайнято 99, 1 місце лишилось вільним, 33 запити відхилено, хоча вони вмістилися б у залишок |
+| Sweeper, 220 протухлих hold-ів, 6 подів | 1 раунд (три прогони; на 1.1.0 було 1–3 через розділ голосів), 8 пакетів, кожен hold рівно раз |
 | Увесь каталог | 41 тест, 24–30 с разом зі стартом інфраструктури |
 
-## Поведінка 1.1.0, яку треба знати
+## Поведінка 1.3.0, яку треба знати
 
-- **Зайняте місце — це `ConsensusError`, а не `ResourceLockedError`.** Розрізняти «зайнято» і «Redis лежить» доводиться за голосами нод (`shared/lock-failure.ts`).
-- **`retryCount: 2` відправляє гарячі місця в обхід щита.** Вичерпані спроби кидають `LockTimeoutError` без голосів, `classify` каже `degraded`. Тест: `retryCount: 2 — a shield-locked seat surfaces as LockTimeoutError, classifies as degraded, and the request bypasses the shield into Postgres`. На гарячому місці це 100 із 100 запитів у базі проти 3–6 із 100 (тест `hot seat with library retries: …`). `acquireOrClassify` примусово ставить `retryCount: 0`, тож помилковий `defaultLockOptions` його не зламає.
-- **2 з 3 нод лежать — під конкуренцією найчастіший результат `busy` (49–72 зі 100), а не `degraded`.** Невдалі спроби встигають записати ключ на єдину живу ноду, і сусіди бачать там `ResourceLockedError`. Кворуму не бере ніхто, тож це хибне «зайнято». Інваріант не страждає, але вільне місце в цей момент може лишитися непроданим (у прогонах кожне з 4 місць усе ж знайшло переможця через `degraded`). Детерміновано: `2 of 3 nodes down: a key present on the surviving node classifies as busy, not degraded (a lone survivor still answers "taken")`.
-- **Розділені голоси б'ють і по lease.** У тесті sweeper-а шість подів одночасно не взяли lease жодного разу в першому раунді; взяв один у другому. Для sweeper-а це нешкідливо: наступний тік.
+- **Зайняте місце — це `ResourceLockedError`** (підклас `ConsensusError`, `kind: 'busy'`), а недоступний Redis — `ConsensusError` з `kind: 'unavailable'`. `shared/lock-failure.ts` лише зводить їх до `busy` і `degraded`.
+- **`retryCount: 2` не обходить щит, але змушує чекати.** Вичерпані спроби кидають `LockTimeoutError` з `lastFailure: 'busy'`, тож запит отримує те саме «зайнято». Тест: `retryCount: 2 — a shield-locked seat surfaces as LockTimeoutError that still says busy, so the request does not bypass the shield`. На гарячому місці до бази дійшли 5–11 запитів зі 100 проти 1–7 без повторів (тест `hot seat with library retries: …`). `acquireOrClassify` примусово ставить `retryCount: 0`. На 1.1.0 помилка не мала причини, і в базу йшли всі 100.
+- **2 з 3 нод лежать — усі запити йдуть шляхом `degraded`.** Одне «зайнято» від єдиної живої ноди не переважує двох мертвих. Детерміновано: `2 of 3 nodes down: a key present on the surviving node classifies as degraded, not busy (one "taken" cannot outvote two dead nodes)`.
+- **Розділені голоси б'ють і по lease.** Sweeper береться звичайним `toolkit.acquire()`, і розділені раунди там повторює бібліотека. Якщо не взяв ніхто, sweeper спробує на наступному тіку.
 - **Протухлий лок не заважає другому власнику.** Тести «A stalls…» показують двох одночасних власників одного ключа щита: A ще в транзакції, B уже отримав лок. Захищає лише база.
 - **`toolkit.using()` повертає помилку рутини як є,** тож `classify` вважає помилку Postgres усередині рутини недоступністю Redis. Тест: `why the sweeper splits toolkit.using() into acquire() + lock.using(): …`.
 - **`acquire()` повертається на кворумі**, запис на третю ноду може приїхати пізніше. Тести, що тримають ключ «вручну», чекають 50 мс перед перевіркою `busy`.
@@ -165,9 +165,9 @@ flowchart LR
 |---|---|---|
 | Postgres — джерело правди, Redis-лок лише щит на 3 с | Усі троє | Hold на 10 хв у Redis-ключі ламається від рестарту ноди, паузи процесу чи `shutdown()` пода |
 | Один `status` на місце, `hold_id` як fencing token | Claude (стаття) | Простіше за `generation` (Codex) і `version` (Gemini) і достатньо: кожен перехід містить `hold_id = $мій` |
-| `classify` за голосами нод, `retryCount: 0` | Claude і Gemini незалежно | Інакше «зайнято» не відрізнити від відмови Redis |
-| Повтор лише розділених раундів / одна нода | Claude | Виміряно вище: 7–62% раундів без переможця на трьох нодах без повтору (залежно від числа претендентів і jitter) |
-| GA як bucket-и з `CHECK` | Claude і Gemini | Codex пропонував `capacity` рядків-одиниць зі `SKIP LOCKED`. Я заміряв обидва на тому самому навантаженні. Bucket-и щоразу заповнювали зону рівно до місткості. Рядки-одиниці — у трьох прогонах із чотирьох теж, а в одному зайняли 99 зі 100 і відмовили 33 запитам, які вмістилися б у залишок. Тож різниця не лише в кількості рядків. Bucket-и — це 8–64 рядки на зону замість 20 000, один `UPDATE` на hold замість вибірки й оновлення N рядків, і явна гарантія відмови: упорядкований fallback-скан каже «sold out», лише коли зоні справді бракує кількості (тест GA перевіряє: залишок менший за будь-який відхилений запит). У `SKIP LOCKED` такої гарантії немає: рядки, заблоковані транзакцією, що потім відкотиться, вважаються зайнятими. Ціна bucket-ів — дві транзакції в гіршому разі |
+| `classify` за типом помилки (на 1.1.0 — за голосами нод), `retryCount: 0` | Claude і Gemini незалежно | Інакше «зайнято» не відрізнити від відмови Redis |
+| Повтор лише розділених раундів / одна нода | Claude | Виміряно вище: 4,5–59% раундів без переможця на трьох нодах без повтору (залежно від числа претендентів і jitter) |
+| GA як bucket-и з `CHECK` | Claude і Gemini | Codex пропонував `capacity` рядків-одиниць зі `SKIP LOCKED`. Я заміряв обидва на тому самому навантаженні. Bucket-и щоразу заповнювали зону рівно до місткості. Рядки-одиниці — у 14 прогонах із 15 теж, а в одному зайняли 99 зі 100 і відмовили 33 запитам, які вмістилися б у залишок. Тож різниця не лише в кількості рядків. Bucket-и — це 8–64 рядки на зону замість 20 000, один `UPDATE` на hold замість вибірки й оновлення N рядків, і явна гарантія відмови: упорядкований fallback-скан каже «sold out», лише коли зоні справді бракує кількості (тест GA перевіряє: залишок менший за будь-який відхилений запит). У `SKIP LOCKED` такої гарантії немає: рядки, заблоковані транзакцією, що потім відкотиться, вважаються зайнятими. Ціна bucket-ів — дві транзакції в гіршому разі |
 | Пізня оплата: перехоплення, якщо вільно, інакше refund в одній транзакції | Claude і Gemini | Codex завжди повертав гроші. Це строго, але дорожче для бізнесу, а перехоплення не послаблює жодного інваріанта |
 | `paying` захищає місця на час 3-D Secure | Claude | Gemini мав grace 3 хв; окремий статус простіший і не залежить від годинника |
 | `pay_deadline` + звірка з PSP | Claude (reconciler) і Gemini (активна звірка) | Без цього `paying` міг би жити вічно |

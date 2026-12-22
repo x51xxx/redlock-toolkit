@@ -1,5 +1,5 @@
 /**
- * In redlock-toolkit 1.1.0 the signal passed to `using()` is a LockSignal: an EventEmitter with
+ * In redlock-toolkit (up to 1.3.0) the signal passed to `using()` is a LockSignal: an EventEmitter with
  * `aborted` / `error` / `addEventListener('abort')`, not a real AbortSignal (audit R8). fetch, LLM SDKs and
  * child_process want a real one, so both modules in this directory pass their work a bridged signal.
  */

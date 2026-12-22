@@ -42,7 +42,7 @@ export interface AdmitterOptions {
   tickMs?: number;
   initialRate?: number;
   aimd?: AimdPolicy;
-  /** Graceful stop (pod shutdown). Stop the loop BEFORE toolkit.shutdown(): see README, "1.1.0". */
+  /** Graceful stop (pod shutdown). Stop the loop BEFORE toolkit.shutdown(): see README. */
   stop?: AbortSignal;
   /** Called on entering (lease) and leaving (null) the leased routine. */
   onLease?: (lease: LockSignal | null) => void;
@@ -187,7 +187,7 @@ export class AdmitterPod {
         this.stats.exits.push(exit);
         if (exit === 'sold-out') return;
       } catch (err) {
-        const kind = await classify(err);
+        const kind = classify(err);
         if (kind === 'busy' || kind === 'split') {
           this.stats.busy++;
         } else {

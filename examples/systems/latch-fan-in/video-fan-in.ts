@@ -10,7 +10,7 @@
  *  - the final step runs under a lock (so concurrent triggers do not mux twice) and re-checks the store under it;
  *  - the reconciler ignores the latch entirely: "all chunks present, output missing" → the same finalizeOnce().
  *
- * The latch can be wrong in both directions in redlock-toolkit 1.1.0 (see README): a trigger may never come
+ * The latch can be wrong in both directions in redlock-toolkit 1.3.0 (see README): a trigger may never come
  * (lost) or come twice (double), and with the default random eventId a redelivered message counts twice and the
  * latch completes early. finalizeOnce() is written so that none of these can publish twice or publish a video with
  * missing chunks.

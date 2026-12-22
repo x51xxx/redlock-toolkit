@@ -1,5 +1,5 @@
 /**
- * The waiting side of a barrier: latch.await() in 1.1.0 (reads clients[0] only; R17) and a coordinator that does
+ * The waiting side of a barrier: latch.await() in 1.3.0 (reads clients[0] only; R17) and a coordinator that does
  * not depend on it for correctness or for liveness.
  */
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -68,7 +68,7 @@ describe('RAG index cutover barrier: await() is a latency hint, receipts are the
     expect(aliases.current('search:acme')).toBe(8);
   });
 
-  it('node 0 down (pinned 1.1.0): create and countDown reach quorum on nodes 1–2, but getCountDownLatchStatus() and await() read clients[0] and throw the raw ioredis "Connection is closed." error, not a latch error', async () => {
+  it('node 0 down (pinned 1.3.0): create and countDown reach quorum on nodes 1–2, but getCountDownLatchStatus() and await() read clients[0] and throw the raw ioredis "Connection is closed." error, not a latch error', async () => {
     const keyPrefix = freshPrefix('rag');
     const [p1, p2] = redisPorts().slice(1);
     const lenient = { ...breaker, failureThreshold: 100 }; // keep the breaker closed: see the raw error
@@ -87,7 +87,7 @@ describe('RAG index cutover barrier: await() is a latency hint, receipts are the
     }
   });
 
-  it('node 0 down (pinned 1.1.0): once node 0’s breaker has counted enough failures, the same reads throw CircuitBreakerOpenError', async () => {
+  it('node 0 down (pinned 1.3.0): once node 0’s breaker has counted enough failures, the same reads throw CircuitBreakerOpenError', async () => {
     const keyPrefix = freshPrefix('rag');
     const [p1, p2] = redisPorts().slice(1);
     const t = pod({ keyPrefix, ports: [deadRedisPort(), p1, p2], circuitBreaker: breaker, pubSub: { enabled: true } });
@@ -136,7 +136,7 @@ describe('RAG index cutover barrier: await() is a latency hint, receipts are the
     expect(Date.now() - started).toBeLessThan(1_500);
   });
 
-  it('R17 (pinned 1.1.0): a completion that lands between await()’s first status read and its SUBSCRIBE is missed — await() sleeps the whole timeout, then returns true', async () => {
+  it('R17 (pinned 1.3.0): a completion that lands between await()’s first status read and its SUBSCRIBE is missed — await() sleeps the whole timeout, then returns true', async () => {
     const keyPrefix = freshPrefix('rag');
     const completer = pod({ keyPrefix });
     const latch = await completer.createCountDownLatch('r17', { count: 1, ttl: 30_000 });

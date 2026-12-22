@@ -18,7 +18,7 @@ Long-form write-ups of these use cases are on [trishchuk.com](https://trishchuk.
 
 Shared code:
 
-- [`shared/lock-failure.ts`](../examples/systems/shared/lock-failure.ts) tells "busy", "split vote" and "Redis unavailable" apart on the 1.1.0 API. Since 1.2.0 the library does this itself: `ConsensusError.kind`, `isResourceLocked()` and `splitRetries`.
+- [`shared/lock-failure.ts`](../examples/systems/shared/lock-failure.ts) is a thin wrapper that maps the errors of `acquire()` to `busy` or `degraded`. The classification itself comes from the library (since 1.2.0): `ConsensusError.kind`, `isResourceLocked()` and `splitRetries`.
 - [`harness/`](../examples/systems/harness/) starts and stops the disposable Redis nodes and Postgres container, and gives each test a toolkit that behaves like a separate pod.
 
 External systems other than Redis and Postgres (payment provider, git remote, object store, bank, GPU) have small in-memory implementations with the semantics the design relies on. Their files are prefixed `fake-`.

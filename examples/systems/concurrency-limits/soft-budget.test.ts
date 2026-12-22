@@ -62,7 +62,7 @@ async function reproduceWorstCase(nodes: Array<() => Redis>, maxPermits: number)
   return { admitted, perNode, lateErr };
 }
 
-describe('soft limit: the library semaphore (1.1.0)', () => {
+describe('soft limit: the library semaphore (1.3.0)', () => {
   describe('over-admission on several independent nodes', () => {
     const rows: Array<[number, number]> = [
       [3, 2],
@@ -197,7 +197,7 @@ describe('soft limit: the library semaphore (1.1.0)', () => {
     const err = await job;
     const elapsed = Date.now() - started;
     console.log(`[sem bridge] job aborted after ${elapsed} ms: ${String(err)}`);
-    expect(err).toBeInstanceOf(ConsensusError); // PINNED 1.1.0: not PermitExtensionError
+    expect(err).toBeInstanceOf(ConsensusError); // PINNED 1.3.0: not PermitExtensionError
     expect(gpu.aborted).toBe(1);
     expect(gpu.completed).toBe(0);
     expect(elapsed).toBeLessThan(1_500);
@@ -256,7 +256,7 @@ describe('soft limit: the library semaphore (1.1.0)', () => {
     await expect(other.acquireSemaphore('nvenc', { ...opts, identifier: 'pod-c:job-9' })).rejects.toBeInstanceOf(SemaphoreFullError);
   });
 
-  it('PINNED 1.1.0: a refresh-only re-acquire does not move the ZSET expiry (no PEXPIRE), so the permit vanishes at 2×ttl after the first admission while its holder still believes it is valid', async () => {
+  it('PINNED 1.3.0: a refresh-only re-acquire does not move the ZSET expiry (no PEXPIRE), so the permit vanishes at 2×ttl after the first admission while its holder still believes it is valid', async () => {
     const [p] = redisPorts();
     const keyPrefix = freshPrefix('sem-refresh');
     const raw = connect(p);
@@ -285,7 +285,7 @@ describe('soft limit: the library semaphore (1.1.0)', () => {
     expect(intruder.isValid).toBe(true); // a second holder got in with K = 1
   });
 
-  it('PINNED 1.1.0: two live attempts with the same identifier share one permit, so the first one releasing frees the slot under the second', async () => {
+  it('PINNED 1.3.0: two live attempts with the same identifier share one permit, so the first one releasing frees the slot under the second', async () => {
     const [p] = redisPorts();
     const keyPrefix = freshPrefix('sem-same-id');
     const raw = connect(p);
@@ -298,7 +298,7 @@ describe('soft limit: the library semaphore (1.1.0)', () => {
     await pod({ ports: [p], keyPrefix }).acquireSemaphore('gpu', { maxPermits: 1, ttl: 30_000, retryCount: 0 }); // admitted beside it
   });
 
-  it('PINNED 1.1.0 (R5): a short-TTL admission sets PEXPIRE ttl*2 on the whole ZSET, so a long-TTL permit disappears early', async () => {
+  it('PINNED 1.3.0 (R5): a short-TTL admission sets PEXPIRE ttl*2 on the whole ZSET, so a long-TTL permit disappears early', async () => {
     const [p] = redisPorts();
     const keyPrefix = freshPrefix('sem-r5');
     const raw = connect(p);
@@ -336,7 +336,7 @@ describe('soft limit: the library semaphore (1.1.0)', () => {
     for (let i = 0; i < 3; i++) await b.acquireSemaphore('gpu', { maxPermits: 3, ttl: 60_000 }); // long TTL: freed, not expired
   });
 
-  it('PINNED 1.1.0: permits are tracked by identifier, so one stable identifier on two resources leaves the first permit behind on shutdown()', async () => {
+  it('PINNED 1.3.0: permits are tracked by identifier, so one stable identifier on two resources leaves the first permit behind on shutdown()', async () => {
     const [p] = redisPorts();
     const keyPrefix = freshPrefix('sem-shutdown-id');
     const raw = connect(p);

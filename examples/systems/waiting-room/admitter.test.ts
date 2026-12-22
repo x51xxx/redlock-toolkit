@@ -73,7 +73,7 @@ describe('admitter lease', () => {
     const probe = pod({ ports: [s.port], keyPrefix: s.prefix });
     const err = await probe.acquire(leaseResource('E1'), { ttl: 1_000, retryCount: 0 }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ConsensusError);
-    expect(await classify(err)).toBe('busy');
+    expect(classify(err)).toBe('busy');
 
     const busy = pods.map((p) => p.ap.stats.busy);
     console.log(`[lease-one] samples=${samples} with one holder=${samplesWithHolder} max holders=${maxHolders} lease runs=${pods.map((p) => p.ap.stats.leaseRuns)} busy retries=${busy}`);
@@ -208,7 +208,7 @@ describe('admitter lease', () => {
     }
   });
 
-  it('1.1.0: toolkit.shutdown() releases the lease but never aborts the signal; the orphaned loop keeps ticking and ADVANCE keeps the rate at R', async () => {
+  it('1.3.0: toolkit.shutdown() releases the lease but never aborts the signal; the orphaned loop keeps ticking and ADVANCE keeps the rate at R', async () => {
     const s = await setup('lease-orphan');
     const ticks: Array<{ pod: number; next: number }> = [];
     const opts = (i: number): PodOptions => ({ aimd: FIXED_100, initialRate: 100, tickMs: 1_000, onTick: ({ next }) => ticks.push({ pod: i, next }) });
@@ -359,7 +359,7 @@ describe('admitter fails closed', () => {
     const p = startPod(s, { onError: (e) => errors.push(e) }, tk);
     await waitFor('an error', () => errors.length > 0);
     await p.ap.stop();
-    expect(await classify(errors[0])).toBe('degraded');
+    expect(classify(errors[0])).toBe('degraded');
     expect(p.ap.stats.busy).toBe(0);
     expect(s.publisher.published).toEqual([]);
     expect((await s.admin.snapshot()).admitted).toBe(0);

@@ -274,7 +274,7 @@ describe('set lease: losing the lease', () => {
   });
 });
 
-describe('set lease: 1.1.0 caveats pinned', () => {
+describe('set lease: 1.3.0 caveats pinned', () => {
   it('using() returns the routine’s result although the lock was lost midway (keys deleted → extension found no owner)', async () => {
     const keyPrefix = freshPrefix('caveat');
     const [port] = redisPorts();
@@ -429,7 +429,7 @@ describe('set lease: rescheduling — busy vs degraded', () => {
     expect(seen.deadNode).toBeInstanceOf(ConsensusError);
     expect(seen.hungNode).toBeInstanceOf(ConsensusError);
     expect(seen.breakerOpen).toBeInstanceOf(CircuitBreakerOpenError);
-    for (const e of Object.values(seen)) expect(await classify(e)).toBe('degraded');
+    for (const e of Object.values(seen)) expect(classify(e)).toBe('degraded');
   });
 });
 

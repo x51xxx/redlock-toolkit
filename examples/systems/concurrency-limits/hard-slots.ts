@@ -3,12 +3,14 @@
  * 4th concurrent SFTP session. A quorum semaphore is wrong here (it can admit ⌊N·K/Q⌋ holders); instead the limit
  * is built from K separate mutexes `<pool>:slot:0..K-1` on three nodes. Two majority quorums always intersect and a
  * node never gives one key to two owners, so each slot has at most one owner within Redlock's timing assumptions.
+ * Since 1.2.0 the library has the same construction built in: acquireSemaphore(…, { mode: 'slots' }). It is spelled out
+ * here because the policy below (fail fast without Redis, slot number, deadline) is the point of the example.
  *
  * Policy decisions encoded here:
  *  - callers pass slots = limit - 1: one spare slot absorbs a single "ghost" owner (a paused process whose slot
  *    expired and was taken by someone else);
- *  - retryCount is 0 and split rounds are retried by hand (acquireOrClassify): library retries turn "busy" into a
- *    LockTimeoutError without votes, indistinguishable from "Redis is down" (R22);
+ *  - retryCount is 0: a busy slot means "try the next one", not "wait for this one"; split rounds are retried by the
+ *    library (splitRetries);
  *  - when the lock service is degraded, refuse to work: never open a session without a slot.
  */
 import type RedlockToolkit from '../../../src/index';
@@ -34,7 +36,7 @@ export interface SlotOptions {
   ttl?: number;
   /** Must exceed operationTimeout + the time a session needs to close cleanly. Default 12 s. */
   autoExtendThreshold?: number;
-  /** Extra attempts for split rounds on one slot. Default 2. */
+  /** Library retries for split rounds on one slot. Default 2. */
   splitRetries?: number;
   /** Pause after every slot was busy: [min, max] ms. Default [500, 1500]. */
   idleBackoffMs?: [number, number];

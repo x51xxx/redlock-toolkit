@@ -37,12 +37,12 @@ export async function sweepExpiredHolds(toolkit: RedlockToolkit, pool: Pool, opt
   if (autoExtendThreshold >= ttl - 100) throw new Error('autoExtendThresholdMs must be < leaseTtlMs - 100');
 
   // toolkit.using() = acquire() + lock.using(). Split here so that a Postgres error inside the batch loop is not
-  // classified as a lock failure (classify() calls anything that is not a ConsensusError "degraded").
+  // classified as a lock failure (classify() calls anything that is not about locking "degraded").
   let lease: Lock;
   try {
     lease = await toolkit.acquire(SWEEPER_LEASE, { ttl, retryCount: 0 });
   } catch (err) {
-    if ((await classify(err)) !== 'degraded') return { ran: false, reason: 'busy' }; // another pod has (or is taking) it
+    if (classify(err) !== 'degraded') return { ran: false, reason: 'busy' }; // another pod has (or is taking) it
     // Redis is unavailable: sweep without the lease. Holds must not live forever because Redis is down, and
     // the batch is safe to run on several pods at once.
     return runBatches(pool, opts, undefined);

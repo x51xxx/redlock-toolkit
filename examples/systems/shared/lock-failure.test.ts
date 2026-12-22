@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { LockTimeoutError } from '../../../src/index';
+import { ConsensusError, LockTimeoutError, ResourceLockedError, isResourceLocked } from '../../../src/index';
 import { closeAll, deadRedisPort, freshPrefix, pod, redisPorts, sleep } from '../harness/redis';
 import { acquireOrClassify, classify } from './lock-failure';
 
@@ -9,7 +9,7 @@ afterEach(closeAll);
 const HOLDER_JITTER_MS = 3;
 const CONTENDER_JITTER_MS = 0;
 
-describe('classify: busy vs split vs degraded on real nodes (1.1.0 behaviour)', () => {
+describe('classify: busy vs split vs degraded on real nodes', () => {
   it('a held resource on 3 nodes classifies as busy once the holder’s writes reached every node', async () => {
     const keyPrefix = freshPrefix('classify');
     const holder = pod({ keyPrefix });
@@ -17,55 +17,62 @@ describe('classify: busy vs split vs degraded on real nodes (1.1.0 behaviour)', 
     await holder.acquire('r', { retryCount: 0 });
     await sleep(100); // acquire() returns at quorum; the third node's write may still be in flight
     const err = await other.acquire('r', { retryCount: 0 }).catch((e) => e);
-    expect(await classify(err)).toBe('busy');
+    expect(classify(err)).toBe('busy');
   });
 
-  it('right after a successful acquire the lagging node may still be free: a contender sees split, and the split retry turns it into busy', async () => {
-    // Without network spread one process writes to every node in lockstep and the window never opens (0/200 with no
-    // jitter). The holder's jitter is what leaves its third write in flight after acquire() returned at quorum.
-    // Measured on warm pods: holder 0–3 ms, contender 0 ms → 47–62% of rounds; both 0–3 ms → 15–24%.
-    // (Fresh pods per round — new connections — hit it far less: ~9% and ~0.5%.)
+  it('right after a successful acquire the lagging node may still be free: the contender wins that node, yet sees busy, because the other two name one and the same holder', async () => {
+    // The holder's jitter leaves its third write in flight after acquire() returned at quorum. On 1.1.0 such a round
+    // looked like a split vote (47–62% of rounds): the votes did not say who held the other nodes.
     const ROUNDS = 60;
     const keyPrefix = freshPrefix('classify');
     const holder = pod({ keyPrefix, jitterMs: HOLDER_JITTER_MS });
     const other = pod({ keyPrefix, jitterMs: CONTENDER_JITTER_MS });
-    let splits = 0;
+    let wonANode = 0;
     for (let i = 0; i < ROUNDS; i++) {
       const resource = `r${i}`; // a fresh resource per round, the same two pods (connections) throughout
       await holder.acquire(resource, { retryCount: 0 });
-      const err = await other.acquire(resource, { retryCount: 0 }).catch((e) => e);
-      const first = await classify(err);
-      expect(['busy', 'split']).toContain(first); // the contender never gets the lock (a Lock would classify degraded)
-      if (first === 'split') splits++;
-      expect(await acquireOrClassify(other, resource)).toBe('busy'); // never a second owner
+      const err = await other.acquire(resource, { retryCount: 0, splitRetries: 0 }).catch((e) => e);
+      expect(err).toBeInstanceOf(ResourceLockedError);
+      expect(classify(err)).toBe('busy');
+      if ((err as ResourceLockedError).nodes!.some((n) => n.outcome === 'acquired')) wonANode++;
     }
-    console.log(`split right after acquire (holder jitter 0–${HOLDER_JITTER_MS} ms, contender 0–${CONTENDER_JITTER_MS} ms): ${splits}/${ROUNDS}`);
-    // Missing the window in 60 rounds at the lowest observed rate (47%) is ~3e-17; even at 20% it is ~2e-6.
-    // The safety assertions above are the strict part; this one proves the window exists.
-    expect(splits).toBeGreaterThan(0);
+    console.log(`contender won the lagging node right after acquire (holder jitter 0–${HOLDER_JITTER_MS} ms, contender 0–${CONTENDER_JITTER_MS} ms): ${wonANode}/${ROUNDS}, all classified busy`);
+    expect(wonANode).toBeGreaterThan(0); // the window really exists
   });
 
-  it('library retries hide the cause: a held resource with retryCount 2 is LockTimeoutError → degraded', async () => {
+  it('library retries keep the cause: a held resource with retryCount 2 is LockTimeoutError with lastFailure busy', async () => {
     const keyPrefix = freshPrefix('classify');
     const holder = pod({ keyPrefix });
     const other = pod({ keyPrefix });
     await holder.acquire('r', { retryCount: 0 });
+    await sleep(100);
     const err = await other.acquire('r', { retryCount: 2, retryDelay: 10, retryJitter: 0 }).catch((e) => e);
     expect(err).toBeInstanceOf(LockTimeoutError);
-    expect(await classify(err)).toBe('degraded');
+    expect(isResourceLocked(err)).toBe(true);
+    expect(classify(err)).toBe('busy');
+  });
+
+  it('one of three nodes down and the live two split between contenders: classifies as degraded, not split (the dead node decided the round)', async () => {
+    const [a, b] = redisPorts();
+    const keyPrefix = freshPrefix('classify');
+    await pod({ ports: [a], keyPrefix }).acquire('r', { retryCount: 0 }); // another contender got node a
+    const tk = pod({ ports: [a, b, deadRedisPort()], keyPrefix, circuitBreaker: { operationTimeout: 300 } });
+    const err = await tk.acquire('r', { retryCount: 0 }).catch((e) => e);
+    expect(err).toBeInstanceOf(ConsensusError);
+    expect(classify(err)).toBe('degraded');
   });
 
   it('a single unreachable node classifies as degraded', async () => {
     const tk = pod({ ports: [deadRedisPort()], keyPrefix: freshPrefix('classify'), circuitBreaker: { operationTimeout: 300 } });
     const err = await tk.acquire('r', { retryCount: 0 }).catch((e) => e);
-    expect(await classify(err)).toBe('degraded');
+    expect(classify(err)).toBe('degraded');
   });
 
   it('two of three nodes unreachable classifies as degraded', async () => {
     const [a] = redisPorts();
     const tk = pod({ ports: [a, deadRedisPort(), deadRedisPort()], keyPrefix: freshPrefix('classify'), circuitBreaker: { operationTimeout: 300 } });
     const err = await tk.acquire('r', { retryCount: 0 }).catch((e) => e);
-    expect(await classify(err)).toBe('degraded');
+    expect(classify(err)).toBe('degraded');
   });
 
   it('acquireOrClassify takes a free resource and reports busy for a held one', async () => {

@@ -1,5 +1,5 @@
 /**
- * countDown() returns the answer of the first node that responded, not the quorum's (1.1.0,
+ * countDown() returns the answer of the first node that responded, not the quorum's (1.3.0,
  * countdown-latch-strategy.ts: `if (!responseDataCaptured) responseData = response`). Each node reports
  * justCompleted for the event that took ITS counter to zero, and nodes may see concurrent events in different
  * orders. These tests pin what that does to a fan-in trigger, with healthy nodes and with damaged ones.
@@ -44,7 +44,7 @@ const allNodesAt = (keyPrefix: string, name: string, value: number | null) => as
   return true;
 };
 
-describe('countDown() answers with the first responding node (1.1.0)', () => {
+describe('countDown() answers with the first responding node (1.3.0)', () => {
   it('lost trigger with healthy nodes: two last chunks reach the nodes in opposite orders → neither call reports justCompleted although every node reached 0; the reconciler publishes', async () => {
     const keyPrefix = freshPrefix('first');
     const store = new FakeObjectStore();

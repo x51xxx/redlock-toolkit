@@ -4,7 +4,7 @@
  * no session at all, and the time left to close a session after losing Redis is ≈T (errors) or ≈T−O (silence).
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { LockExpiredError, LockExtensionError } from '../../../src/index';
+import { ConsensusError, LockExpiredError, LockExtensionError, SemaphoreFullError } from '../../../src/index';
 import { closeAll, connect, deadRedisPort, freshPrefix, pod, redisPorts, sleep } from '../harness/redis';
 import { work } from './abort-bridge';
 import { CertificateLockedError, FakeBank } from './fake-bank';
@@ -19,7 +19,7 @@ afterEach(async () => {
 const BANK_LIMIT = 3;
 const SLOTS = BANK_LIMIT - 1;
 
-describe('hard limit: K mutex slots (1.1.0)', () => {
+describe('hard limit: K mutex slots (1.3.0)', () => {
   it('a semaphore with maxPermits = bank limit (3) on 3 healthy nodes opens a 4th session and locks the certificate when arrival order differs per node', async () => {
     const ports = redisPorts();
     const keyPrefix = freshPrefix('h2h-sem');
@@ -73,6 +73,31 @@ describe('hard limit: K mutex slots (1.1.0)', () => {
     expect(bank.peak).toBe(SLOTS);
     expect(bank.completed).toBe(40);
     expect(elapsed).toBeLessThan(deadlineMs);
+  });
+
+  it("the library's own slots: acquireSemaphore with mode: 'slots' and maxPermits = 3 on 3 jittered nodes never admits a 4th holder (strict), with 8 contenders per round", async () => {
+    const ROUNDS = 100;
+    const keyPrefix = freshPrefix('h2h-builtin');
+    const pods = Array.from({ length: 8 }, () => pod({ keyPrefix, jitterMs: 3 }));
+    const admitted: Record<number, number> = {};
+    for (let r = 0; r < ROUNDS; r++) {
+      const got = await Promise.allSettled(
+        pods.map((tk) => tk.acquireSemaphore(`bank-${r}`, { maxPermits: BANK_LIMIT, ttl: 10_000, retryCount: 0, mode: 'slots' })),
+      );
+      const permits = got.flatMap((x) => (x.status === 'fulfilled' ? [x.value] : []));
+      expect(permits.length).toBeLessThanOrEqual(BANK_LIMIT);
+      for (const x of got) if (x.status === 'rejected') expect(x.reason).toBeInstanceOf(SemaphoreFullError);
+      admitted[permits.length] = (admitted[permits.length] ?? 0) + 1;
+      await Promise.all(permits.map((p) => p.release()));
+    }
+    console.log(`[built-in slots] ${ROUNDS} rounds, 8 contenders, maxPermits ${BANK_LIMIT}; rounds by number of holders: ${JSON.stringify(admitted)}`);
+  });
+
+  it("the library's own slots with 2 of 3 nodes dead: ConsensusError with kind 'unavailable', not SemaphoreFullError", async () => {
+    const tk = pod({ ports: [redisPorts()[0], deadRedisPort(), deadRedisPort()], keyPrefix: freshPrefix('h2h-builtin-down'), circuitBreaker: { operationTimeout: 300 } });
+    const err = await tk.acquireSemaphore('bank-x', { maxPermits: BANK_LIMIT, ttl: 2_000, retryCount: 0, mode: 'slots' }).catch((e) => e);
+    expect(err).toBeInstanceOf(ConsensusError);
+    expect(err.kind).toBe('unavailable');
   });
 
   /**
@@ -177,7 +202,7 @@ describe('hard limit: K mutex slots (1.1.0)', () => {
     expect(await raw.keys(`${keyPrefix}:*`)).toEqual([]);
   });
 
-  it('PINNED 1.1.0: Lock.using() validates autoExtendThreshold only after acquire, and the rejected lock stays held in Redis until its TTL', async () => {
+  it('PINNED 1.3.0: Lock.using() validates autoExtendThreshold only after acquire, and the rejected lock stays held in Redis until its TTL', async () => {
     const keyPrefix = freshPrefix('h2h-leak');
     const tk = pod({ keyPrefix });
     const raw = connect(redisPorts()[0]);

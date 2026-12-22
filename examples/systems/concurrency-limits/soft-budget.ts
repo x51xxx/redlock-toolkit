@@ -18,7 +18,7 @@ import { toAbortSignal } from './abort-bridge';
 export interface BudgetOptions {
   /** K: permits per budget. */
   maxPermits: number;
-  /** Use the SAME ttl for every holder of one budget: in 1.1.0 a short-ttl admission shortens the whole ZSET (R5). */
+  /** Use the SAME ttl for every holder of one budget: a short-ttl admission shortens the whole ZSET (R5). */
   ttl: number;
   /** Must be well below ttl; permit.using() does not validate it (Lock.using does). */
   autoExtendThreshold: number;
@@ -44,7 +44,7 @@ export class SoftBudget {
    * The job gets a real AbortSignal that fires when the permit could not be extended.
    */
   async run<T>(job: (signal: AbortSignal) => Promise<T>, identifier?: string): Promise<T> {
-    // 1.1.0 tracks a pod's permits by identifier alone: the same job id on two budgets would leave one permit
+    // The library tracks a pod's permits by identifier alone: the same job id on two budgets would leave one permit
     // behind on shutdown(). Scoping it by resource makes the identifier unique per (resource, job).
     const scoped = identifier === undefined ? undefined : `${this.resource}:${identifier}`;
     const permit = await this.toolkit.acquireSemaphore(this.resource, { ...this.options, identifier: scoped });

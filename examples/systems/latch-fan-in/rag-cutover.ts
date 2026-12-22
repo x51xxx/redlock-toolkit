@@ -4,7 +4,7 @@
  * new version once every shard is in.
  *
  * Unlike the video fan-in, a coordinator is waiting here, so it is tempting to write `await latch.await(20 min)` and
- * cut over when it returns. In 1.1.0 that wait is not trustworthy as a gate or as a timer (see README):
+ * cut over when it returns. In 1.3.0 that wait is not trustworthy as a gate or as a timer (see README):
  *  - await() reads clients[0] only; with that node down it throws at once, with that node behind it never completes;
  *  - a completion that lands before the SUBSCRIBE is missed, and await() sleeps its whole timeout (R17).
  *
